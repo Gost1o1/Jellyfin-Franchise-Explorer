@@ -43,7 +43,7 @@ const context={
   nativeSubtitleFailure:error=>preferenceErrors.push(error.message),
   armPlaybackReturn:()=>{},
   localStorage:{setItem(){}},enforceStartOver:()=>{forced++},
-  confirmLocalTimeline:async()=>{verified++},disableBrowserTextTracks:()=>{},applySubtitlePreferences:()=>{},
+  confirmLocalTimeline:async()=>{verified++},
   setTimeout:(callback,ms)=>{timers.push({callback,ms});return 1},
   setInterval:()=>1,addEventListener:()=>{},
   sessionStorage:{getItem:()=>null},console,
@@ -71,7 +71,7 @@ assert.equal(clicks,0,'insertion must finish before dispatch');
 assert.equal(forced,0,'Playback must wait for authenticated subtitle enrollment');
 assert.equal(preferenceRequest.itemId,id);
 assert.equal(timers.length,initialTimers,'Native shortcut must not run before subtitle negotiation');
-resolvePreferences({subtitleEnabled:false,subtitleLanguage:'',subtitleStreamIndex:-1,mediaSourceId:'source-a'});
+resolvePreferences({subtitleEnabled:false,subtitleLanguage:'',subtitleStreamIndex:null,mediaSourceId:null});
 await new Promise(setImmediate);
 assert.equal(forced,1);
 timers.filter(t=>t.ms===0).at(-1).callback();
@@ -87,7 +87,7 @@ assert.deepEqual(preferenceErrors,['Enrollment failed']);
 
 context.armPlaybackReturn=()=>{throw new Error('Playback preparation failed');};
 assert.equal(native.play(id,{}),true);
-resolvePreferences({subtitleEnabled:false,subtitleStreamIndex:-1});
+resolvePreferences({subtitleEnabled:false,subtitleStreamIndex:null});
 await new Promise(setImmediate);
 assert.equal(parent.children[2].isConnected,false);
 assert.equal(preferenceErrors.at(-1),'Playback preparation failed',

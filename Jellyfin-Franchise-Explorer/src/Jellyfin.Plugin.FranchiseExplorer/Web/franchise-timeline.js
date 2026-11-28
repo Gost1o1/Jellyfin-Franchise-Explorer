@@ -84,33 +84,26 @@
     if(result.hasPreference)cache(context,effective);
     return {...effective,preferenceLanguage:effective.subtitleLanguage,
       subtitleLanguage:result.language||effective.subtitleLanguage,deviceId:result.deviceId||context.deviceId,
-      subtitleStreamIndex:result.enabled?(Number.isInteger(result.subtitleStreamIndex)?result.subtitleStreamIndex:null):-1,
-      mediaSourceId:result.mediaSourceId||''};
+      subtitleStreamIndex:result.enabled&&Number.isInteger(result.subtitleStreamIndex)&&result.subtitleStreamIndex>=0
+        ?result.subtitleStreamIndex:null,
+      mediaSourceId:result.enabled?result.mediaSourceId||'':''};
   }
-  function matchingSession(sessions,context,observed){
+  function matchingSession(sessions,context){
     return (Array.isArray(sessions)?sessions:[]).find(value=>
       canonical(value.UserId)===canonical(context.userId)&&value.DeviceId===context.deviceId&&
-      (!observed||(value.Id===observed.Id&&
-        canonical(value.NowPlayingItem?.Id)===canonical(observed.NowPlayingItem?.Id)))&&
       context.itemIds.some(id=>canonical(id)===canonical(value.NowPlayingItem?.Id)));
   }
-  async function currentSession(context,observed,serial){
-    const sessions=await request(context,'/Sessions');
-    return serial===generation?matchingSession(sessions,context,observed):null;
-  }
-  function report(settings,context){
-    global.dispatchEvent?.(new CustomEvent('franchise-subtitles-applied',{
-      detail:{...settings,serverId:context.serverId,userId:context.userId,deviceId:context.deviceId}}));
+  function preferenceChanged(previous,current){
+    return previous.subtitleEnabled!==current.subtitleEnabled||previous.subtitleLanguage!==current.subtitleLanguage;
   }
   async function command(context,session,index,serial){
-    if(!Number.isInteger(index))return false;
     const pending=enrollment.catch(()=>{}).then(async()=>{
-      if(serial!==generation||!await currentSession(context,session,serial))return false;
+      if(serial!==generation)return;
+      const current=matchingSession(await request(context,'/Sessions'),context);
+      if(serial!==generation||current?.Id!==session.Id||
+        canonical(current.NowPlayingItem?.Id)!==canonical(session.NowPlayingItem?.Id))return;
       await request(context,'/Sessions/'+encodeURIComponent(session.Id)+'/Command',{method:'POST',
         body:JSON.stringify({Name:'SetSubtitleStreamIndex',Arguments:{Index:String(index)}})});
-      // The command's response can arrive after ordinary playback takes over.
-      // Do not apply its HTML fallback to that newer title.
-      return !!await currentSession(context,session,serial);
     });
     // A new launch must wait for an older in-flight player command, so its
     // preference cannot be undone when the older request finally completes.
@@ -120,9 +113,8 @@
   function armMonitor(){
     if(monitorTimer!==null)global.clearTimeout?.(monitorTimer);
     if(!active||!global.setTimeout)return;
-    // Negotiation can finish well after a card is clicked. Observe the actual
-    // enrolled session, including queue changes and Jellyfin's remembered
-    // secondary track promotion; command the player that owns its renderer.
+    // Observe preference changes from other devices. The player owns subtitle
+    // selection after launch, including any manual track changes.
     monitorTimer=global.setTimeout(()=>{
       monitorTimer=null;
       void monitor().catch(error=>console.error('Franchise Explorer: subtitle playback check failed',error))
@@ -134,30 +126,8 @@
     if(!previous)return;
     if(Date.now()-previous.created>12*60*60*1000){active=null;return;}
     const preferences=await current(previous,previous.preferences);
-    if(active!==previous||serial!==generation)return;
-    if(preferences.subtitleEnabled!==previous.preferences.subtitleEnabled||
-      preferences.subtitleLanguage!==previous.preferences.subtitleLanguage){await refresh();return;}
-    const sessions=await request(previous,'/Sessions');
-    if(active!==previous||serial!==generation)return;
-    const session=matchingSession(sessions,previous);
-    if(!session?.Id){
-      if(previous.playingItem&&!previous.suspended){
-        previous.suspended=true;
-        global.dispatchEvent?.(new CustomEvent('franchise-subtitles-cleared',{detail:{
-          serverId:previous.serverId,userId:previous.userId,deviceId:previous.deviceId}}));
-      }
-      return;
-    }
-    const item=canonical(session.NowPlayingItem?.Id);
-    // On uses a per-title server selection. Off also repairs late custom or
-    // secondary subtitle initialization without touching unrelated playback.
-    if(item!==previous.playingItem||previous.suspended){
-      await refresh();return;
-    }
-    if(!previous.preferences.subtitleEnabled){
-      const current=session.PlayState?.SubtitleStreamIndex===-1||await command(previous,session,-1,serial);
-      if(current&&active===previous&&serial===generation)report({...previous.preferences,subtitleStreamIndex:-1},previous);
-    }
+    if(active===previous&&serial===generation&&preferenceChanged(previous.preferences,preferences))
+      await refresh(preferences);
   }
   async function prepare(context,fallback={}){
     const next=queue(context),serial=++generation;
@@ -165,35 +135,29 @@
     if(serial!==generation)throw Error('Subtitle preference request was superseded by a newer selection.');
     const settings=await enroll(next,preferences,serial);
     active={...next,deviceId:settings.deviceId,preferences:{subtitleEnabled:settings.subtitleEnabled,
-      subtitleLanguage:settings.preferenceLanguage},created:Date.now(),playingItem:''};
+      subtitleLanguage:settings.preferenceLanguage},created:Date.now()};
     armMonitor();
     return settings;
   }
-  async function refresh(){
+  async function refresh(observed){
     if(!active)return;
-    const previous=active,serial=++generation;
-    const sessions=await request(previous,'/Sessions');
+    const previous=active,observedGeneration=generation;
+    const preferences=observed??await current(previous,previous.preferences);
+    if(observedGeneration!==generation||active!==previous||!preferenceChanged(previous.preferences,preferences))return;
+    const serial=++generation;
+    const session=preferences.subtitleEnabled?matchingSession(await request(previous,'/Sessions'),previous):null;
     if(serial!==generation||active!==previous)return;
-    const session=matchingSession(sessions,previous);
     const id=session?.NowPlayingItem?.Id;
     const next=id?{...previous,mediaSourceId:session.PlayState?.MediaSourceId||'',
       itemIds:[id,...previous.itemIds.filter(value=>canonical(value)!==canonical(id))]}:previous;
-    const preferences=await current(next,previous.preferences);
-    if(serial!==generation)return;
     const settings=await enroll(next,preferences,serial);
     if(serial!==generation)return;
-    active={...next,deviceId:settings.deviceId,preferences:{subtitleEnabled:settings.subtitleEnabled,
-      subtitleLanguage:settings.preferenceLanguage},playingItem:canonical(id),
-      created:previous.created,suspended:false};
-    let confirmed=false;
-    if(session?.Id){
-      const index=settings.subtitleStreamIndex;
-      // Enrollment can outlive the observed item, even within the same player
-      // session. Require that exact item again before changing or reporting it.
-      confirmed=Number.isInteger(index)?await command(next,session,index,serial)
-        :!!await currentSession(next,session,serial);
-    }
-    if(confirmed&&serial===generation)report(settings,active);
+    const effective={subtitleEnabled:settings.subtitleEnabled,subtitleLanguage:settings.preferenceLanguage};
+    active={...next,deviceId:settings.deviceId,preferences:effective};
+    // Enrollment can outlive the observed item, even within the same player
+    // session. command() verifies the same item again before changing it.
+    if(session?.Id&&Number.isInteger(settings.subtitleStreamIndex)&&preferenceChanged(previous.preferences,effective))
+      await command(active,session,settings.subtitleStreamIndex,serial);
   }
   function changed(event){
     if(!active)return;
@@ -207,7 +171,10 @@
   }
   global.addEventListener?.('franchise-subtitles-changed',changed);
   global.addEventListener?.('storage',event=>{
-    if(event.key?.startsWith('fe-subtitles:')||event.key?.startsWith('fe-subtitle-language:'))changed();
+    const match=event.key?.match(/^fe-(?:subtitles|subtitle-language):/);
+    if(!match)return;
+    const [serverId,userId]=event.key.slice(match[0].length).split(':');
+    changed({detail:{serverId,userId}});
   });
   global.FranchiseSubtitlePreferences={read,prepare,refresh};
 })(window);

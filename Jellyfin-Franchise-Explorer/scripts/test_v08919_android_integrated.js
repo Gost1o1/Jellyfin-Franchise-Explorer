@@ -40,7 +40,7 @@ const context={
   localIntent:()=>({key:'fe-intent',rowId:'row-1',expectedId:id,replayOnly:false,
     subtitleEnabled:true,subtitleLanguage:'de'}),
   armPlaybackReturn:()=>{},confirmLocalTimeline:()=>{verified++;return Promise.resolve();},
-  applySubtitlePreferences:()=>{},showLocalNotice:()=>{},
+  showLocalNotice:()=>{},
   api:async path=>path.startsWith('/Sessions')
     ?[{Id:'native-session',UserId:'u',DeviceId:sessionDevice}]
     :[{rowId:'row-1',playbackMode:'playing',sessionId:'native-session',

@@ -27,7 +27,7 @@ function fixture(){
     if(url.endsWith('/ViewerPreferences'))return ok(preference||{hasPreference:false,subtitleEnabled:false,subtitleLanguage:''});
     if(url.endsWith('/Sessions'))return ok(sessions);
     if(url.endsWith('/PlaybackPreferences'))return ok({enabled:record.body.enabled,language:record.body.language||'eng',
-      subtitleStreamIndex:record.body.enabled?31:-1,mediaSourceId:record.body.mediaSourceId||'source-a'});
+      subtitleStreamIndex:record.body.enabled?31:null,mediaSourceId:record.body.enabled?record.body.mediaSourceId||'source-a':null});
     if(url.includes('/Command'))return {ok:true,status:204};
     throw Error('Unexpected subtitle API request '+url);
   };
@@ -46,7 +46,8 @@ const ownSession={Id:'own-session',UserId:user,DeviceId:context.deviceId,NowPlay
   const disabled=await f.api.prepare({...context,itemIds:[first,'not-a-guid',first,second]},
     {subtitleEnabled:true,subtitleLanguage:'deu'});
   assert.equal(disabled.subtitleEnabled,false,'Saved Off must beat an older enabled playback intent');
-  assert.equal(disabled.subtitleStreamIndex,-1,'Off explicitly disables forced, ASS and server-default tracks');
+  assert.equal(disabled.subtitleStreamIndex,null,'Disabling the override leaves the stream index to Jellyfin');
+  assert.equal(disabled.mediaSourceId,'','Disabling the override leaves the media version to Jellyfin');
   assert.equal(disabled.subtitleLanguage,'fra');
   assert.deepEqual(f.requests[1].body,{deviceId:context.deviceId,itemIds:[first,second],mediaSourceId:null,enabled:false,language:'fra'});
   assert.equal(f.requests[1].url,'/jellyfin/FranchiseExplorer/PlaybackPreferences');
@@ -54,6 +55,10 @@ const ownSession={Id:'own-session',UserId:user,DeviceId:context.deviceId,NowPlay
   const beforeInvalid=f.requests.length;
   await assert.rejects(()=>f.api.prepare({...context,deviceId:''}),/device could not be identified/);
   assert.equal(f.requests.length,beforeInvalid,'An unidentified device cannot enroll or launch');
+  const defaults=fixture();
+  const native=await defaults.api.prepare(context);
+  assert.equal(native.subtitleEnabled,false);
+  assert.equal(native.subtitleStreamIndex,null,'An unset preference inherits Jellyfin selection');
 
   // Enabling uses the server's actual stream index, never a language array offset.
   const on=fixture();
@@ -72,32 +77,33 @@ const ownSession={Id:'own-session',UserId:user,DeviceId:context.deviceId,NowPlay
   // Refresh acts only on the same account/device playing an enrolled title.
   on.sessions=[{...ownSession,Id:'other-user',UserId:other},{...ownSession,Id:'other-device',DeviceId:'other-phone'},
     {...ownSession,Id:'unlisted-item',NowPlayingItem:{Id:other}},ownSession];
-  on.data.set('fe-subtitles:'+server+':'+user,'0');
+  on.data.set('fe-subtitle-language:'+server+':'+user,'deu');
   await on.api.refresh();
   const refreshEnrollment=on.requests.filter(record=>record.url.endsWith('/PlaybackPreferences')).at(-1);
   assert.equal(refreshEnrollment.body.mediaSourceId,'source-b','Current version must be used when toggling live playback');
   assert.deepEqual(refreshEnrollment.body.itemIds,[second,first]);
   const commands=on.requests.filter(record=>record.url.endsWith('/Command'));
   assert.equal(commands.length,1);assert.equal(commands[0].url,'/jellyfin/Sessions/own-session/Command');
-  assert.deepEqual(commands[0].body,{Name:'SetSubtitleStreamIndex',Arguments:{Index:'-1'}});
-  const applied=on.events.find(event=>event.type==='franchise-subtitles-applied'&&event.detail.subtitleEnabled===false);
-  assert(applied);assert.equal(applied.detail.serverId,server);assert.equal(applied.detail.userId,user);
-  assert.equal(applied.detail.deviceId,context.deviceId,'The bridge must be able to reject events for another playback device');
+  assert.deepEqual(commands[0].body,{Name:'SetSubtitleStreamIndex',Arguments:{Index:'31'}});
   assert(!on.requests.some(record=>record.url.includes('/PlaybackInfo')),'The remote controller must not negotiate playback under its own device identity');
+  await on.api.refresh();
+  assert.equal(on.requests.filter(record=>record.url.endsWith('/Command')).length,1,'An unchanged setting must not replace the current track');
   on.sessions=[{...ownSession,UserId:other},{...ownSession,DeviceId:'other-phone'},
     {...ownSession,NowPlayingItem:{Id:other}}];
-  const eventsBeforeUnrelated=on.events.length;
+  on.data.set('fe-subtitle-language:'+server+':'+user,'fra');
   await on.api.refresh();
   assert.equal(on.requests.filter(record=>record.url.endsWith('/Command')).length,1,'Unrelated sessions must not receive subtitle commands');
-  assert.equal(on.events.length,eventsBeforeUnrelated,'Unrelated playback must not receive the HTML text-track fallback event');
 
   // Settings events are account/server scoped; errors are surfaced to the player.
   const eventStart=on.requests.length;
   on.emit('franchise-subtitles-changed',{detail:{serverId:server,userId:other}});await flush();
+  on.emit('storage',{key:'fe-subtitles:'+server+':'+other});await flush();
   assert.equal(on.requests.length,eventStart);
-  on.sessions=[ownSession];on.data.set('fe-subtitles:'+server+':'+user,'1');
+  on.sessions=[ownSession];on.data.set('fe-subtitles:'+server+':'+user,'0');
   on.emit('franchise-subtitles-changed',{detail:{serverId:server,userId:user}});await flush();
-  assert.equal(on.requests.filter(record=>record.url.endsWith('/Command')).at(-1).body.Arguments.Index,'31');
+  assert.equal(on.requests.filter(record=>record.url.endsWith('/PlaybackPreferences')).at(-1).body.enabled,false);
+  assert.equal(on.requests.filter(record=>record.url.endsWith('/Command')).length,1,
+    'Disabling the override during playback must leave the current track alone');
   on.failure=500;on.emit('storage',{key:'fe-subtitles:'+server+':'+user});await flush();
   assert(on.events.some(event=>event.type==='franchise-subtitles-error'&&event.detail.message.includes('HTTP 500')));
 
@@ -124,6 +130,7 @@ const ownSession={Id:'own-session',UserId:user,DeviceId:context.deviceId,NowPlay
   // A refresh that was still discovering sessions when a new franchise starts
   // must not reinstall the old queue or change the old session's subtitle track.
   const refreshRace=fixture();await refreshRace.api.prepare(context);
+  refreshRace.data.set('fe-subtitles:'+server+':'+user,'1');
   let releaseSessions;
   refreshRace.handler=record=>record.url.endsWith('/Sessions')?new Promise(resolve=>{
     releaseSessions=()=>resolve(ok([ownSession]));
@@ -142,36 +149,22 @@ const ownSession={Id:'own-session',UserId:user,DeviceId:context.deviceId,NowPlay
   assert.equal(authoritative.subtitleEnabled,false);
   assert.equal(durable.requests.find(record=>record.url.endsWith('/PlaybackPreferences')).body.enabled,false);
 
-  // PlaybackInfo and player creation can complete after the old 4.5s fallback.
-  // Observe actual starts, remembered/forced tracks restored later, and every
-  // enrolled queue entry instead of relying on launch-time HTML text tracks.
-  await durable.monitor();
-  assert.equal(durable.requests.some(record=>record.url.endsWith('/Command')),false);
-  durable.sessions=[{...ownSession,NowPlayingItem:{Id:first},PlayState:{SubtitleStreamIndex:7}}];
-  await durable.monitor();
-  assert.equal(durable.requests.filter(record=>record.url.endsWith('/Command')).at(-1).body.Arguments.Index,'-1');
-  const commandsAfterStart=durable.requests.filter(record=>record.url.endsWith('/Command')).length;
-  durable.sessions=[{...ownSession,NowPlayingItem:{Id:first},PlayState:{SubtitleStreamIndex:-1}}];
-  await durable.monitor();
-  assert.equal(durable.requests.filter(record=>record.url.endsWith('/Command')).length,commandsAfterStart);
+  // The player negotiates the start and owns subsequent subtitle selections.
+  durable.sessions=[{...ownSession,NowPlayingItem:{Id:first},PlayState:{SubtitleStreamIndex:7}}];await durable.monitor();
   durable.sessions=[{...ownSession,NowPlayingItem:{Id:first},PlayState:{SubtitleStreamIndex:12}}];
   await durable.monitor();
-  assert.equal(durable.requests.filter(record=>record.url.endsWith('/Command')).length,commandsAfterStart+1,
-    'A forced/custom track re-enabled after startup must be switched Off through the actual player');
-  durable.sessions=[{...ownSession,PlayState:{SubtitleStreamIndex:3}}];await durable.monitor();
-  assert.deepEqual(durable.requests.filter(record=>record.url.endsWith('/PlaybackPreferences')).at(-1).body.itemIds,[second,first]);
-  const beforeUnrelated=durable.requests.filter(record=>record.url.endsWith('/Command')).length;
-  const beforeUnrelatedEvents=durable.events.length;
-  durable.sessions=[{...ownSession,NowPlayingItem:{Id:other},PlayState:{SubtitleStreamIndex:9}}];await durable.monitor();
-  assert.equal(durable.requests.filter(record=>record.url.endsWith('/Command')).length,beforeUnrelated);
-  assert.equal(durable.events.length,beforeUnrelatedEvents+1);
-  assert.equal(durable.events.at(-1).type,'franchise-subtitles-cleared',
-    'Ordinary playback must cancel delayed HTML track fallbacks from the franchise');
+  assert.equal(durable.requests.some(record=>record.url.endsWith('/Command')),false,
+    'Polling must leave Jellyfin defaults and manual selections alone while the override is disabled');
   durable.sessions=[ownSession];
   durable.preference={hasPreference:true,subtitleEnabled:true,subtitleLanguage:'fr'};
   await durable.monitor();
   assert.equal(durable.requests.filter(record=>record.url.endsWith('/Command')).at(-1).body.Arguments.Index,'31',
     'An account change from another client must reach the currently enrolled player');
+  assert.deepEqual(durable.requests.filter(record=>record.url.endsWith('/PlaybackPreferences')).at(-1).body.itemIds,[second,first]);
+  durable.sessions=[{...ownSession,PlayState:{SubtitleStreamIndex:12}}];await durable.monitor();
+  durable.sessions=[{...ownSession,NowPlayingItem:{Id:first},PlayState:{SubtitleStreamIndex:7}}];await durable.monitor();
+  assert.equal(durable.requests.filter(record=>record.url.endsWith('/Command')).length,1,
+    'Polling must leave manual track changes and new queue items to the player after applying an explicit preference change');
 
-  console.log('Playback subtitle preference tests passed: durable Off/On, late player startup/restoration, queue changes, cross-device refresh, scope, failures and superseded enrollment.');
+  console.log('Playback subtitle preference tests passed: Jellyfin defaults, manual selection, live preference changes, scope, failures and superseded enrollment.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

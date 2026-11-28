@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Enums;
@@ -8,15 +7,13 @@ using MediaBrowser.Model.Session;
 
 namespace Jellyfin.Plugin.FranchiseExplorer.Web;
 
-/// <summary>Corrects a native player's restored track only inside the explicit franchise scope.</summary>
+/// <summary>Applies an explicit franchise subtitle preference when native playback starts.</summary>
 public sealed class FranchiseSubtitlePlaybackService(
     ISessionManager sessions, IUserManager users, IMediaSourceManager sources,
     PlaybackSubtitlePolicyStore leases, FranchiseViewerPreferenceStore preferences,
     FranchiseSubtitleTimelineScope timelines)
 {
-    private readonly ConcurrentDictionary<string, (int Index, DateTimeOffset Sent)> _sent = new();
-
-    public async Task EnforceAsync(PlaybackProgressEventArgs args)
+    public async Task ApplyAtStartAsync(PlaybackProgressEventArgs args, int? startingSubtitleIndex)
     {
         var session = args.Session;
         var user = session?.UserId ?? Guid.Empty;
@@ -31,33 +28,22 @@ public sealed class FranchiseSubtitlePlaybackService(
         leases.TryGet(user, device, item, out var policy);
         // Only explicit enrollment grants a device lease. Timeline fallback
         // must be checked again after a pause or a different session activates.
-        if (policy is null && saved.HasPreference && timelines.TryQueue(user, device, item, sessions, out _))
-            policy = new PlaybackSubtitlePolicy(saved.SubtitleEnabled, saved.SubtitleLanguage, DateTimeOffset.UtcNow.AddMinutes(2));
-        if (policy is null) return;
-        if (saved.HasPreference) policy = policy with { Enabled = saved.SubtitleEnabled, Language = saved.SubtitleLanguage };
+        if (policy is null && saved is { HasPreference: true, SubtitleEnabled: true }
+            && timelines.TryQueue(user, device, item, sessions, out _))
+            policy = new PlaybackSubtitlePolicy(true, saved.SubtitleLanguage, DateTimeOffset.UtcNow.AddMinutes(2));
+        if (policy?.Enabled != true || saved is { HasPreference: true, SubtitleEnabled: false }) return;
+        if (saved.HasPreference) policy = policy with { Language = saved.SubtitleLanguage };
         var account = users.GetUserById(user);
         if (account?.HasPermission(PermissionKind.EnableMediaPlayback) != true || args.Item is null || !args.Item.IsVisible(account)) return;
-        var index = -1;
-        if (policy.Enabled)
-        {
-            var sourceId = string.IsNullOrWhiteSpace(args.MediaSourceId) ? session.PlayState?.MediaSourceId : args.MediaSourceId;
-            var source = sources.GetStaticMediaSources(args.Item, false, account)
-                .FirstOrDefault(s => string.IsNullOrEmpty(sourceId) || string.Equals(s.Id, sourceId, StringComparison.OrdinalIgnoreCase));
-            if (source is null) return;
-            if (string.IsNullOrEmpty(policy.Language)) policy = policy with { Language = account.SubtitleLanguagePreference ?? string.Empty };
-            index = PlaybackSubtitlePolicyFilter.SelectIndex(source, policy);
-        }
-        if (session.PlayState?.SubtitleStreamIndex == index) return;
-        var key = session.Id + ":" + item.ToString("N");
-        var now = DateTimeOffset.UtcNow;
-        if (_sent.TryGetValue(key, out var previous) && previous.Index == index && now - previous.Sent < TimeSpan.FromSeconds(5)) return;
-        _sent[key] = (index, now);
-        if (_sent.Count > 256)
-            foreach (var entry in _sent.OrderBy(entry => entry.Value.Sent).Take(_sent.Count - 256))
-                _sent.TryRemove(entry.Key, out _);
-        // The callback runs asynchronously; a different title may have started
-        // while timeline state was being read. Never command that newer player.
-        if (session.NowPlayingItem?.Id != item) return;
+        var sourceId = string.IsNullOrWhiteSpace(args.MediaSourceId) ? session.PlayState?.MediaSourceId : args.MediaSourceId;
+        var source = sources.GetStaticMediaSources(args.Item, false, account)
+            .FirstOrDefault(s => string.IsNullOrEmpty(sourceId) || string.Equals(s.Id, sourceId, StringComparison.OrdinalIgnoreCase));
+        if (source is null) return;
+        if (string.IsNullOrEmpty(policy.Language)) policy = policy with { Language = account.SubtitleLanguagePreference ?? string.Empty };
+        var index = PlaybackSubtitlePolicyFilter.SelectIndex(source, policy);
+        // A track or title can change while the playback event is processed.
+        if (index < 0 || index == startingSubtitleIndex || session.NowPlayingItem?.Id != item
+            || session.PlayState?.SubtitleStreamIndex != startingSubtitleIndex) return;
         await sessions.SendGeneralCommand(session.Id, session.Id, new GeneralCommand
         {
             Name = GeneralCommandType.SetSubtitleStreamIndex,

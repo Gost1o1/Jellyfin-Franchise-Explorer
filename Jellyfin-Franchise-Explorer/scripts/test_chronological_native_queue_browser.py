@@ -49,7 +49,7 @@ def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, r
       const ok=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
       window.fetch=async(path,options={})=>{
         const url=new URL(path,location.origin);
-        if(url.pathname==='/FranchiseExplorer/PlaybackPreferences')return ok({enabled:false,subtitleStreamIndex:-1});
+        if(url.pathname==='/FranchiseExplorer/PlaybackPreferences')return ok({enabled:false,subtitleStreamIndex:null});
         if(url.pathname==='/Items'){
           window.itemQueries.push(url.href);
           if(window.hold)await new Promise(resolve=>window.releaseItems=resolve);

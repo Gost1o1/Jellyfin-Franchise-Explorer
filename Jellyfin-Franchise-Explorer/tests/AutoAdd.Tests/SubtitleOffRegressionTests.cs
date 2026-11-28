@@ -23,6 +23,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
@@ -39,7 +40,7 @@ internal static class SubtitleOffRegressionTests
         Directory.CreateDirectory(root);
         try { await RunAt(root); }
         finally { Directory.Delete(root, true); }
-        Console.WriteLine("PASS subtitle Off: real MVC route/model binding/negotiation, durable per-user preferences, exact native timeline/device scope and player correction");
+        Console.WriteLine("PASS subtitle preferences: Jellyfin defaults, startup track selection, manual switches, durable choices, and native timeline/device scope");
     }
 
     private static async Task RunAt(string root)
@@ -138,27 +139,46 @@ internal static class SubtitleOffRegressionTests
         await Json("PUT", "/FranchiseExplorer/ViewerPreferences", new { subtitleEnabled = false, subtitleLanguage = "invalid language" }, status: 400);
         var enrolled = await Json("POST", "/FranchiseExplorer/PlaybackPreferences", new { itemIds = new[] { item, next }, enabled = true, language = "en" });
         Check(enrolled.GetProperty("hasPreference").GetBoolean() && !enrolled.GetProperty("enabled").GetBoolean()
-            && enrolled.GetProperty("subtitleStreamIndex").GetInt32() == -1 && enrolled.GetProperty("deviceId").GetString() == "web-device",
-            "Durable Off must beat stale local On and omitted device must use the authenticated claim");
+            && enrolled.GetProperty("subtitleStreamIndex").ValueKind == JsonValueKind.Null && enrolled.GetProperty("deviceId").GetString() == "web-device",
+            "A disabled override must beat stale local On and leave Jellyfin's subtitle selection unset");
+        Check(!leases.TryGet(user.Id, "web-device", item, out _), "A disabled override must not enroll a subtitle lease");
         await Json("POST", "/FranchiseExplorer/PlaybackPreferences", new { deviceId = "other-user-device", itemIds = new[] { item }, enabled = false }, status: 403);
         var path = "/Items/" + item.ToString("N") + "/PlaybackInfo";
-        var playback = await Json("POST", path + "?SubtitleStreamIndex=7", new { userId = user.Id.ToString("N"), subtitleStreamIndex = 17, mediaSourceId = "source-a" });
-        Check(probe.LastSubtitleIndex == -1 && probe.LastSource == "source-a", "Real MVC query/body binding must apply Off before controller codec negotiation");
-        CheckOff(playback);
-        CheckOff(await Json("GET", path));
+        var playback = await Json("POST", path, new { userId = user.Id.ToString("N"), mediaSourceId = "source-a" });
+        Check(probe.LastSubtitleIndex is null && probe.LastSource == "source-a", "Disabled override must leave Jellyfin's codec negotiation alone");
+        CheckIndex(playback, 7);
+        CheckIndex(await Json("GET", path), 7);
+        CheckIndex(await Json("POST", path + "?SubtitleStreamIndex=7", new { subtitleStreamIndex = 17, mediaSourceId = "source-a" }), 7);
+        Check(probe.LastSubtitleIndex == 7, "Jellyfin must retain its query/body precedence when the override is disabled");
         await Json("POST", "/Items/" + ordinary.ToString("N") + "/PlaybackInfo", new { subtitleStreamIndex = 7 });
         Check(probe.LastSubtitleIndex == 7, "Ordinary library playback must not inherit a stored franchise preference");
         await Json("POST", path, new { userId = other.Id.ToString("N"), subtitleStreamIndex = 7 });
         Check(probe.LastSubtitleIndex == 7, "An administrator's explicitly different playback user must not receive their own preference");
         await Json("PUT", "/FranchiseExplorer/ViewerPreferences", new { subtitleEnabled = true, subtitleLanguage = "de" });
+        var enabledLease = await Json("POST", "/FranchiseExplorer/PlaybackPreferences", new { itemIds = new[] { item, next }, enabled = false, language = "en" });
+        Check(enabledLease.GetProperty("enabled").GetBoolean() && enabledLease.GetProperty("subtitleStreamIndex").GetInt32() == 11,
+            "A durable enabled override must use the saved subtitle language");
         var enabled = await Json("POST", path, new { subtitleStreamIndex = -1, mediaSourceId = "source-a" });
         Check(probe.LastSubtitleIndex == 11 && enabled.GetProperty("MediaSources")[0].GetProperty("DefaultSubtitleStreamIndex").GetInt32() == 11,
             "An active queue must read the latest account preference, including nonzero real stream indices");
+        active[0].NowPlayingItem = new BaseItemDto { Id = item };
+        active[0].PlayState.MediaSourceId = "source-a";
+        CheckIndex(await Json("POST", path, new { subtitleStreamIndex = 7, mediaSourceId = "source-a" }), 7);
+        Check(probe.LastSubtitleIndex == 7, "A playing session must preserve a manually selected track through renegotiation");
+        CheckIndex(await Json("POST", path + "?SubtitleStreamIndex=-1", new { subtitleStreamIndex = 7, mediaSourceId = "source-a" }), -1);
+        Check(probe.LastSubtitleIndex == -1, "A playing session must also preserve a manual Off selection");
+        active[0].NowPlayingItem = null;
         await Json("PUT", "/FranchiseExplorer/ViewerPreferences", new { subtitleEnabled = false, subtitleLanguage = "" });
+        CheckIndex(await Json("POST", path, new { mediaSourceId = "source-a" }), 7);
+        Check(probe.LastSubtitleIndex is null, "Turning off the override must bypass an earlier enabled lease immediately");
         user.SubtitleLanguagePreference = "eng";
         var inheritedLanguage = await Json("POST", "/FranchiseExplorer/PlaybackPreferences", new { itemIds = new[] { item, next }, enabled = true, language = "de" });
         Check(inheritedLanguage.GetProperty("subtitleLanguage").GetString() == "" && inheritedLanguage.GetProperty("language").GetString() == "eng",
             "The inherited setting must remain empty while the concrete launch language resolves from the verified Jellyfin account");
+        Check(inheritedLanguage.GetProperty("subtitleStreamIndex").ValueKind == JsonValueKind.Null
+            && inheritedLanguage.GetProperty("mediaSourceId").ValueKind == JsonValueKind.Null
+            && !leases.TryGet(user.Id, "web-device", item, out _),
+            "A disabled override must clear the old enrollment and leave the track and source unspecified");
 
         var state = new FranchiseTimelineController.TimelineProgress
         {
@@ -170,7 +190,9 @@ internal static class SubtitleOffRegressionTests
         var statePath = Path.Combine(folder, row.ToString("N") + ".json");
         void WriteState() => File.WriteAllText(statePath, JsonSerializer.Serialize(state, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         WriteState();
-        CheckOff(await Json("POST", path, new { subtitleStreamIndex = 7 }, "other-device"));
+        CheckIndex(await Json("POST", path, new { subtitleStreamIndex = 7 }, "other-device"), 7);
+        await Json("PUT", "/FranchiseExplorer/ViewerPreferences", new { subtitleEnabled = true, subtitleLanguage = "de" });
+        CheckIndex(await Json("POST", path, new { subtitleStreamIndex = 7 }, "other-device"), 11);
         // Device B may prefetch the armed first item before actual playback on
         // A binds the timeline. That probe must not grant B the remaining queue.
         state.PlaybackMode = "playing"; state.SessionId = "native-session"; state.ArmedUtc = null; WriteState();
@@ -183,7 +205,7 @@ internal static class SubtitleOffRegressionTests
             Check(!leases.TryGet(user.Id, "other-device", requestedItem, out _),
                 "Timeline fallback must not create a persistent playback preference lease");
         }
-        CheckOff(await Json("POST", path, new { subtitleStreamIndex = 7 }, "native-device"));
+        CheckIndex(await Json("POST", path, new { subtitleStreamIndex = 7 }, "native-device"), 11);
         await Json("POST", path, new { subtitleStreamIndex = 7 }, "other-device");
         Check(probe.LastSubtitleIndex == 7, "A different same-user device cannot adopt another session's playing timeline");
         await Json("POST", "/Items/" + ordinary.ToString("N") + "/PlaybackInfo", new { subtitleStreamIndex = 7 }, "native-device");
@@ -199,26 +221,32 @@ internal static class SubtitleOffRegressionTests
         active[1].NowPlayingItem = new BaseItemDto { Id = item };
         var nativeLeases = new PlaybackSubtitlePolicyStore();
         var playbackService = new FranchiseSubtitlePlaybackService(sessions, users, sources, nativeLeases, preferences, timelines);
-        await playbackService.EnforceAsync(new PlaybackProgressEventArgs { Session = active[1], Item = new VisibleVideo { Id = item } });
-        Check(commands.Count == 1 && commands[0] == ("native-session", -1), "Native ASS/forced restored subtitles require the real player SetSubtitleStreamIndex command");
+        var start = new PlaybackStartEventArgs { Session = active[1], Item = new VisibleVideo { Id = item } };
+        await playbackService.ApplyAtStartAsync(start, 7);
+        Check(commands.Count == 1 && commands[0] == ("native-session", 11), "Native startup must apply the saved language using the real player command");
+        active[1].PlayState.SubtitleStreamIndex = -1;
+        await playbackService.ApplyAtStartAsync(start, 7);
+        Check(commands.Count == 1, "A late startup callback must preserve a track change reported after the start event");
+        active[1].PlayState.SubtitleStreamIndex = 7;
         state.PlaybackMode = "paused"; WriteState();
-        // Fresh service instances prevent the command throttle from hiding a
-        // stale lease that could otherwise outlive either timeline transition.
-        await new FranchiseSubtitlePlaybackService(sessions, users, sources, nativeLeases, preferences, timelines)
-            .EnforceAsync(new PlaybackProgressEventArgs { Session = active[1], Item = new VisibleVideo { Id = item } });
+        await playbackService.ApplyAtStartAsync(start, 7);
         Check(commands.Count == 1, "Native fallback must stop correcting the player when its timeline is paused");
         state.PlaybackMode = "playing"; state.SessionId = "unrelated-session"; WriteState();
-        await new FranchiseSubtitlePlaybackService(sessions, users, sources, nativeLeases, preferences, timelines)
-            .EnforceAsync(new PlaybackProgressEventArgs { Session = active[1], Item = new VisibleVideo { Id = item } });
+        await playbackService.ApplyAtStartAsync(start, 7);
         Check(commands.Count == 1, "Native fallback must stop correcting the old device after its timeline transfers to another session");
         Check(!nativeLeases.TryGet(user.Id, "native-device", item, out _)
             && !nativeLeases.TryGet(user.Id, "native-device", next, out _),
             "Native timeline fallback must not create a persistent playback preference lease");
         active[1].NowPlayingItem = new BaseItemDto { Id = ordinary };
-        await playbackService.EnforceAsync(new PlaybackProgressEventArgs { Session = active[1], Item = new VisibleVideo { Id = ordinary } });
+        await playbackService.ApplyAtStartAsync(new PlaybackStartEventArgs { Session = active[1], Item = new VisibleVideo { Id = ordinary } }, 7);
         Check(commands.Count == 1, "No player command may alter ordinary out-of-scope native playback");
-        await playbackService.EnforceAsync(new PlaybackProgressEventArgs { Session = active[1], Item = new VisibleVideo { Id = item } });
+        await playbackService.ApplyAtStartAsync(start, 7);
         Check(commands.Count == 1, "A delayed franchise event must not command a newly playing unrelated title");
+        await Json("PUT", "/FranchiseExplorer/ViewerPreferences", new { subtitleEnabled = false, subtitleLanguage = "" });
+        active[1].NowPlayingItem = new BaseItemDto { Id = item };
+        state.SessionId = "native-session"; WriteState();
+        await playbackService.ApplyAtStartAsync(start, 7);
+        Check(commands.Count == 1, "A disabled override must leave the native player's startup track alone");
         var preferencePath = Path.Combine(root, "viewer-preferences", user.Id.ToString("N") + ".json");
         File.Move(preferencePath, preferencePath + ".old");
         Directory.CreateDirectory(preferencePath);
@@ -240,12 +268,14 @@ internal static class SubtitleOffRegressionTests
         await host.StopAsync();
     }
 
-    private static void CheckOff(JsonElement response)
+    private static void CheckIndex(JsonElement response, int index)
     {
         var source = response.GetProperty("MediaSources")[0];
-        Check(source.GetProperty("DefaultSubtitleStreamIndex").GetInt32() == -1
-            && source.GetProperty("TranscodingUrl").GetString()!.Contains("SubtitleStreamIndex=-1", StringComparison.Ordinal),
-            "Scoped Off must survive real MVC response execution and encoding URL serialization");
+        var url = source.GetProperty("TranscodingUrl").GetString()!;
+        var query = QueryHelpers.ParseQuery(url[url.IndexOf('?')..]);
+        Check(source.GetProperty("DefaultSubtitleStreamIndex").GetInt32() == index
+            && query["SubtitleStreamIndex"].Count == 1 && query["SubtitleStreamIndex"][0] == index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            $"Subtitle index {index} must survive real MVC response execution and encoding URL serialization");
     }
 
     internal static PlaybackInfoResponse FixtureResponse() => new()
@@ -338,7 +368,13 @@ namespace Jellyfin.Api.Controllers
             mediaSourceId ??= playbackInfoDto?.MediaSourceId;
             if (probe is not null) { probe.LastSubtitleIndex = subtitleStreamIndex; probe.LastSource = mediaSourceId; }
             await Task.Yield();
-            return SubtitleOffRegressionTests.FixtureResponse();
+            var response = SubtitleOffRegressionTests.FixtureResponse();
+            if (subtitleStreamIndex.HasValue)
+            {
+                response.MediaSources[0].DefaultSubtitleStreamIndex = subtitleStreamIndex;
+                response.MediaSources[0].TranscodingUrl = $"/Videos/id/master.m3u8?SubtitleStreamIndex={subtitleStreamIndex}&AudioStreamIndex=2";
+            }
+            return response;
         }
     }
 

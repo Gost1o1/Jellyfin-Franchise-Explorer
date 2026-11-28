@@ -17,11 +17,11 @@ const row={id:rowId,parentNodeId:uuid(8),name:'Chronological Viewing Order',rowT
  {id:refShow,itemId:seriesId,rangeMode:'Episodes',startSeason:1,startEpisode:2,endSeason:2,endEpisode:2},
  {id:refMovie,itemId:movieId,rangeMode:'Full'}
  ],mediaOrder:[refShow,refMovie]};
-let state=null,posted=[],enrollments=[],nowPlayingId=null,remoteSupported=true,simulateStart=true;
+let subtitleOverride=false,state=null,posted=[],enrollments=[],nowPlayingId=null,remoteSupported=true,simulateStart=true;
 const jsonify=x=>({ok:true,status:200,json:async()=>x});
 const mockFetch=async (url,options={})=>{
  const path=String(url);
- if(path.endsWith('/FranchiseExplorer/ViewerPreferences'))return jsonify({hasPreference:false,subtitleEnabled:false,subtitleLanguage:''});
+ if(path.endsWith('/FranchiseExplorer/ViewerPreferences'))return jsonify({hasPreference:true,subtitleEnabled:subtitleOverride,subtitleLanguage:''});
  if(path.includes('/Shows/'+seriesId+'/Episodes'))return jsonify({Items:episodes,TotalRecordCount:episodes.length});
  if(path.includes('/Sessions?'))return jsonify([
    {Id:sessionId,UserId:uuid(9),DeviceId:'remote-web',DeviceName:'Test Web',SupportsMediaControl:remoteSupported,SupportsRemoteControl:remoteSupported,NowPlayingItem:nowPlayingId?{Id:nowPlayingId}:null},
@@ -30,8 +30,8 @@ const mockFetch=async (url,options={})=>{
  if(path.includes('/FranchiseExplorer/PlaybackPreferences')){
     assert.equal(options.method,'POST');
     const request=JSON.parse(options.body);enrollments.push(request);
-    assert.equal(request.deviceId,'remote-web');assert.equal(request.enabled,false);
-    return jsonify({enabled:false,language:'',subtitleStreamIndex:-1,mediaSourceId:'first-source'});
+    assert.equal(request.deviceId,'remote-web');assert.equal(request.enabled,subtitleOverride);
+    return jsonify({enabled:subtitleOverride,language:'',subtitleStreamIndex:subtitleOverride?11:null,mediaSourceId:subtitleOverride?'first-source':null});
  }
  if(path.includes('/Sessions/'+sessionId+'/Playing')){assert(enrollments.length,'Subtitle policy must be confirmed before playback');posted.push(path);if(simulateStart && path.includes('playCommand=PlayNow')){const first=new URLSearchParams(path.split('?')[1]).get('itemIds').split(',')[0];nowPlayingId=first;}return {ok:true,status:204};}
  if(path.includes('/FranchiseExplorer/TimelineState/')&&options.method==='PUT'){
@@ -178,7 +178,8 @@ const mgr=new engine.TimelineManager({serverId:'test-server',token:'test',prefix
  assert.equal(state.playbackMode,'playing');
  assert(posted[0].includes('playCommand=PlayNow'));
  assert(posted[0].includes('startIndex=0'));
- assert(posted[0].includes('subtitleStreamIndex=-1')&&posted[0].includes('mediaSourceId=first-source'));
+ assert(!posted[0].includes('subtitleStreamIndex=')&&!posted[0].includes('mediaSourceId='),
+   'Disabled override must let the remote player select its default track and media source');
  assert.deepEqual(enrollments[0].itemIds,Array.from(queue,item=>item.id),'The whole queue must be enrolled before its first play command');
  assert.equal(nowPlayingId,queue[0].id, 'First item must actually begin playing');
  // Move ahead, then replay an earlier movie without touching timeline cursor.
@@ -203,10 +204,12 @@ const mgr=new engine.TimelineManager({serverId:'test-server',token:'test',prefix
  // the initial title and must never be reused as another title's source.
  const longQueue=Array.from({length:26},(_,index)=>({id:uuid(500+index)}));
  const chunkStart=posted.length;
+ subtitleOverride=true;
  await mgr.play(longQueue,sessionId);
+ subtitleOverride=false;
  const chunks=posted.slice(chunkStart).map(path=>new URLSearchParams(path.split('?')[1]));
  assert.equal(chunks.length,2);assert.equal(chunks[0].get('playCommand'),'PlayNow');
- assert.equal(chunks[0].get('subtitleStreamIndex'),'-1');
+ assert.equal(chunks[0].get('subtitleStreamIndex'),'11');
  assert.equal(chunks[0].get('mediaSourceId'),'first-source');
  assert.equal(chunks[1].get('playCommand'),'PlayLast');
  assert.equal(chunks[1].has('subtitleStreamIndex'),false);

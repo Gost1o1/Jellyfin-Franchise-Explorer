@@ -33,7 +33,7 @@ const win={NativePlayer:{isEnabled:()=>true},
     if(failEnrollment)throw new Error('Enrollment rejected');
     return fallback.subtitleEnabled
       ?{subtitleEnabled:true,subtitleLanguage:'de',subtitleStreamIndex:11,mediaSourceId:'alternate-source'}
-      :{subtitleEnabled:false,subtitleLanguage:'',subtitleStreamIndex:-1,mediaSourceId:'source-a'};
+      :{subtitleEnabled:false,subtitleLanguage:'',subtitleStreamIndex:null,mediaSourceId:null};
   }},
   ExoPlayer:{play:options=>{calls.push(options);return Promise.resolve();}}};
 const context={window:win,console,Date,JSON,Number,Math,Promise,encodeURIComponent,
@@ -44,7 +44,7 @@ const context={window:win,console,Date,JSON,Number,Math,Promise,encodeURICompone
   localStorage:{getItem:key=>store[key]||null,
     setItem:(key,value)=>{store[key]=value;},
     removeItem:key=>{delete store[key];}},
-  armPlaybackReturn:()=>{},applySubtitlePreferences:()=>{},showLocalNotice:message=>notices.push(message)};
+  armPlaybackReturn:()=>{},showLocalNotice:message=>notices.push(message)};
 vm.createContext(context);
 vm.runInContext(device+bridge,context);
 const play=vm.runInContext('playAndroidIntegrated',context);
@@ -63,8 +63,8 @@ assert.deepEqual(Array.from(calls[0].items,x=>x.Id),[movie,episode,third],
   'A tracked Android launch must give ExoPlayer the remaining native queue');
 assert.equal(calls[0].startPositionTicks,50000000);
 assert.equal(calls[0].startIndex,0);
-assert.equal(calls[0].subtitleStreamIndex,-1,'Off must reach the top-level native playback option');
-assert.equal(calls[0].mediaSourceId,'source-a');
+assert.equal(Object.hasOwn(calls[0],'subtitleStreamIndex'),false,'Disabled override must preserve the native subtitle choice');
+assert.equal(Object.hasOwn(calls[0],'mediaSourceId'),false,'Disabled override must preserve native media-source selection');
 
 intent={...intent,expectedId:episode,subtitleEnabled:true,subtitleLanguage:'de',state:{queueKeys,index:1}};
 assert.equal(play(episode,{startOver:true,positionTicks:60000000}),true);

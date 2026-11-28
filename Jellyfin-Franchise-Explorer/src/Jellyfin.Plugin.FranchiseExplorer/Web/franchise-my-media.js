@@ -1338,67 +1338,6 @@
     try { history.replaceState(history.state,'',location.pathname+location.search+'#/details?'+clean.toString()); }
     catch (_) { location.hash='#/details?'+clean.toString(); }
   }
-  function disableBrowserTextTracks(){
-    for(const video of document.querySelectorAll('video')){
-      try{for(const track of video.textTracks||[])track.mode='disabled';}catch(_){/* Not all browsers expose tracks */}
-    }
-  }
-  function subtitleCode(value){
-    const aliases={eng:'en',deu:'de',ger:'de',fra:'fr',fre:'fr',spa:'es',ita:'it',por:'pt',nld:'nl',dut:'nl',jpn:'ja',zho:'zh',chi:'zh',kor:'ko',rus:'ru',pol:'pl',swe:'sv',dan:'da',fin:'fi',nor:'nb',ara:'ar',hin:'hi',tur:'tr',ukr:'uk',ces:'cs',cze:'cs',ron:'ro',rum:'ro',ell:'el',gre:'el',heb:'he',ind:'id',vie:'vi'};
-    const code=String(value||'').trim().toLowerCase().split(/[-_]/)[0];
-    return aliases[code]||code;
-  }
-  function selectPreferredBrowserSubtitle(language){
-    const preferred=subtitleCode(language);
-    if(!preferred)return;
-    for(const video of document.querySelectorAll('video')){
-      try{
-        const tracks=[...(video.textTracks||[])].filter(t=>t.kind==='subtitles'||t.kind==='captions');
-        const chosen=tracks.find(t=>subtitleCode(t.language)===preferred);
-        if(!chosen)continue; // Missing track: let Jellyfin handle its own selection.
-        for(const track of tracks)track.mode=track===chosen?'showing':'disabled';
-      }catch(_){/* Some Jellyfin players render subtitles outside HTML text tracks. */}
-    }
-  }
-  let subtitlePreferenceGeneration=0;
-  async function jellyfinPreferredSubtitleLanguage(auth){
-    if(!auth?.AccessToken||!auth?.UserId)return '';
-    // Read the current authenticated user's own Jellyfin subtitle preference.
-    // No server preference is modified and no cross-user preference is reused.
-    const prefix=((location.pathname||'').match(/^(.*?)\/web(?:\/|$)/i)||[])[1]||'';
-    try{
-      const response=await fetch(prefix+'/Users/Me',{
-        cache:'no-store',headers:{Authorization:'MediaBrowser Token="'+auth.AccessToken+'"'}
-      });
-      if(!response.ok)return '';
-      const user=await response.json();
-      return user?.Configuration?.SubtitleLanguagePreference
-        ||user?.configuration?.subtitleLanguagePreference
-        ||user?.SubtitleLanguagePreference||user?.subtitleLanguagePreference||'';
-    }catch(_){return '';}
-  }
-  function applySubtitlePreferences(options){
-    const generation=++subtitlePreferenceGeneration;
-    if(!options.subtitleEnabled){
-      // The shared service repeats this only while the enrolled item is
-      // actually playing. Launch-time timers miss slow players and can fire
-      // after an unrelated title has already taken over the video element.
-      disableBrowserTextTracks();
-      return;
-    }
-    const auth=localCredentials();
-    const serverId=auth?.Id||auth?.ServerId||'';
-    const saved=serverId&&auth?.UserId?localStorage.getItem('fe-subtitle-language:'+serverId+':'+auth.UserId):'';
-    const scheduleLanguage=language=>{
-      if(!language||generation!==subtitlePreferenceGeneration)return;
-      for(const delay of [300,800,2000,4500])setTimeout(()=>{
-        if(generation===subtitlePreferenceGeneration)selectPreferredBrowserSubtitle(language);
-      },delay);
-    };
-    const override=options.subtitleLanguage||saved||'';
-    if(override)scheduleLanguage(override);
-    else void jellyfinPreferredSubtitleLanguage(auth).then(scheduleLanguage);
-  }
   // A local timeline intent is written by the Franchises browser. The native
   // Jellyfin Web player must start first; 204 from /Sessions/Playing is never
   // enough. This verification is scoped to the authenticated Jellyfin user.
@@ -1544,21 +1483,6 @@
     if(localNoticeTimer)clearTimeout(localNoticeTimer);
     localNoticeTimer=setTimeout(()=>{notice.remove();localNoticeTimer=null;},Math.max(2000,Math.min(ttl,8000)));
   }
-  window.addEventListener('franchise-subtitles-applied',event=>{
-    const settings=event.detail,auth=localCredentials();
-    if(!settings?.serverId||!settings.userId||!settings.deviceId||!auth?.UserId)return;
-    if(!itemMatch(settings.serverId,auth.Id||auth.ServerId)||!itemMatch(settings.userId,auth.UserId)
-      ||settings.deviceId!==deviceId())return;
-    applySubtitlePreferences(settings);
-  });
-  window.addEventListener('franchise-subtitles-cleared',event=>{
-    const settings=event.detail,auth=localCredentials();
-    if(!settings?.serverId||!settings.userId||!settings.deviceId||!auth?.UserId)return;
-    if(!itemMatch(settings.serverId,auth.Id||auth.ServerId)||!itemMatch(settings.userId,auth.UserId)
-      ||settings.deviceId!==deviceId())return;
-    // Cancel fallback timers as soon as ordinary playback takes over the device.
-    ++subtitlePreferenceGeneration;
-  });
   window.addEventListener('franchise-subtitles-error',event=>{
     showLocalNotice(event.detail?.message||'Could not apply subtitle preferences.');
   });
@@ -2012,7 +1936,6 @@
           console.error('Franchise Explorer: Android native player launch failed',error);
           showLocalNotice('Android Integrated Player could not start this timeline item. Open it from Franchises to retry.');
         });
-        applySubtitlePreferences(subtitles);
         // No HTMLVideoElement exists in Integrated Player. The server's actual
         // PlaybackStart and PlaybackStopped events are authoritative on Android.
       }catch(error){
@@ -2118,7 +2041,6 @@
             else void confirmLocalTimeline(id).catch(nativeSubtitleFailure);
           }catch(error){wrapper.remove();shortcutHost?.remove();nativeSubtitleFailure(error);}
         },0);
-        applySubtitlePreferences(subtitles);
         // A theme or Jellyfin Web variant may not expose the delegated
         // shortcut listener. Keep Home visible and report the problem instead
         // of silently navigating through the item's Details page.
@@ -2223,8 +2145,6 @@
         if(startOver)enforceStartOver(id);
         play.click();
         if(isTimeline)void confirmLocalTimeline(id);
-        // Browser text tracks are a secondary fallback after server negotiation.
-        applySubtitlePreferences(subtitles);
         detailsSubtitleRequest=null;
       }).catch(error=>{
         if(detailsSubtitleRequest!==request)return;

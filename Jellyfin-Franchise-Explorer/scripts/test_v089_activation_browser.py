@@ -54,7 +54,7 @@ with sync_playwright() as playwright:
               const body=JSON.parse(options.body);
               if(body.deviceId!=='DEVICE'||body.enabled!==false||body.itemIds[0]!==first)throw Error('Wrong enrolled device, preference or queue');
               window.subtitleEnrollments.push(body);
-              return {ok:true,status:200,json:async()=>({enabled:false,language:'eng',subtitleStreamIndex:-1,mediaSourceId:'SOURCE'})};
+              return {ok:true,status:200,json:async()=>({enabled:false,language:'eng',subtitleStreamIndex:null,mediaSourceId:null})};
             }
             if(target.includes('/Sessions?'))return {ok:true,status:200,json:async()=>[{
               Id:'SESSION',UserId:uid.replace(/-/g,''),Client:'Jellyfin Web',
