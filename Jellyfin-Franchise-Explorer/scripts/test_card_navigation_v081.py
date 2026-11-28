@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline UI regression: delayed media fetches cannot reorder rows.
-Verifies separate info button and subtitles-off default; tests native-player bridge.
+Verifies separate info button and inheritance of Jellyfin's subtitle selection; tests native-player bridge.
 No live Jellyfin requests, no media files.
 """
 from pathlib import Path
@@ -89,7 +89,7 @@ with sync_playwright() as p:
         const body=JSON.parse(options.body);
         if(body.deviceId!=='THIS-DEVICE'||body.enabled!==false)throw Error('Wrong subtitle preference');
         window.__enrolled.push(body);
-        result={enabled:false,language:'eng',subtitleStreamIndex:-1,mediaSourceId:'SOURCE'};
+        result={enabled:false,language:'eng',subtitleStreamIndex:null,mediaSourceId:null};
       }
       return new Response(JSON.stringify(result),{status:200,headers:{'Content-Type':'application/json'}});
     };

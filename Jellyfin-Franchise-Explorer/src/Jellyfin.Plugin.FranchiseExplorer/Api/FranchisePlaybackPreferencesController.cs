@@ -48,18 +48,31 @@ public sealed class FranchisePlaybackPreferencesController(
         var enabled = saved?.HasPreference == true ? saved.SubtitleEnabled : request.Enabled;
         var chosenLanguage = saved?.HasPreference == true ? saved.SubtitleLanguage : request.Language;
         var language = chosenLanguage.Length > 0 ? chosenLanguage : users.GetUserById(user)?.SubtitleLanguagePreference ?? string.Empty;
-        var policy = store.Set(user, device, request.ItemIds, enabled, language.Length <= 20 ? language : string.Empty);
+        if (language.Length > 20) language = string.Empty;
+
+        ContentResult PreferenceJson(DateTimeOffset? expiresAt, int? subtitleStreamIndex, string? mediaSourceId)
+        {
+            Response.Headers.CacheControl = "no-store";
+            return Content(JsonSerializer.Serialize(new { enabled, language, expiresAt,
+                subtitleStreamIndex, mediaSourceId, deviceId = device, hasPreference = saved?.HasPreference == true,
+                subtitleLanguage = chosenLanguage },
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)), "application/json; charset=utf-8");
+        }
+
+        if (!enabled)
+        {
+            store.Clear(user, device);
+            return PreferenceJson(null, null, null);
+        }
+
+        var policy = store.Set(user, device, request.ItemIds, true, language);
         var account = users.GetUserById(user);
         var firstItem = library?.GetItemById(request.ItemIds[0]);
         var source = firstItem is null || account is null || !firstItem.IsVisible(account) ? null
             : mediaSources?.GetStaticMediaSources(firstItem, false, account)
                 .FirstOrDefault(candidate => string.IsNullOrWhiteSpace(request.MediaSourceId)
                     || string.Equals(candidate.Id, request.MediaSourceId, StringComparison.OrdinalIgnoreCase));
-        int? subtitleStreamIndex = source is null ? (policy.Enabled ? null : -1) : PlaybackSubtitlePolicyFilter.SelectIndex(source, policy);
-        Response.Headers.CacheControl = "no-store";
-        return Content(JsonSerializer.Serialize(new { policy.Enabled, policy.Language, expiresAt = policy.ExpiresAt,
-            subtitleStreamIndex, mediaSourceId = source?.Id, deviceId = device, hasPreference = saved?.HasPreference == true,
-            subtitleLanguage = chosenLanguage },
-            new JsonSerializerOptions(JsonSerializerDefaults.Web)), "application/json; charset=utf-8");
+        var index = source is null ? -1 : PlaybackSubtitlePolicyFilter.SelectIndex(source, policy);
+        return index < 0 ? PreferenceJson(policy.ExpiresAt, null, null) : PreferenceJson(policy.ExpiresAt, index, source?.Id);
     }
 }

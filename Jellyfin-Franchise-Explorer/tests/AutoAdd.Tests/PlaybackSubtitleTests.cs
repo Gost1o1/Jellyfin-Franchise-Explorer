@@ -34,7 +34,7 @@ internal static class PlaybackSubtitleTests
         var first = Guid.NewGuid();
         var second = Guid.NewGuid();
         var off = store.Set(userId, "native-device", new[] { first, second }, false, "");
-        Check(!off.Enabled && off.ExpiresAt > clock.GetUtcNow(), "An Off lease must have a bounded future expiry");
+        Check(!off.Enabled && off.ExpiresAt > clock.GetUtcNow(), "A lease must have a bounded future expiry");
         Check(store.TryGet(userId, "native-device", second, out _), "An enrolled native queue's later items must retain the policy");
         Check(!store.TryGet(Guid.NewGuid(), "native-device", first, out _), "Another user must not inherit a device policy");
         Check(!store.TryGet(userId, "other-device", first, out _), "Another device must not inherit a user policy");
@@ -42,25 +42,24 @@ internal static class PlaybackSubtitleTests
 
         var original = PlaybackInfo();
         var disabled = PlaybackSubtitlePolicyFilter.Apply(original, off);
-        Check(disabled.MediaSources.All(s => s.DefaultSubtitleStreamIndex == -1), "Off must suppress forced ASS and ordinary subtitle defaults on every media source");
-        Check(!ReferenceEquals(original, disabled) && !ReferenceEquals(original.MediaSources, disabled.MediaSources)
-            && !ReferenceEquals(original.MediaSources[0], disabled.MediaSources[0])
-            && !ReferenceEquals(original.MediaSources[0].MediaStreams, disabled.MediaSources[0].MediaStreams)
-            && !ReferenceEquals(original.MediaSources[0].MediaStreams[0], disabled.MediaSources[0].MediaStreams[0]),
+        Check(ReferenceEquals(original, disabled), "A disabled override must preserve Jellyfin's defaults and stream URLs");
+        var german = store.Set(userId, "native-device", new[] { first }, true, "de");
+        var enabled = PlaybackSubtitlePolicyFilter.Apply(original, german);
+        Check(!ReferenceEquals(original, enabled) && !ReferenceEquals(original.MediaSources, enabled.MediaSources)
+            && !ReferenceEquals(original.MediaSources[0], enabled.MediaSources[0])
+            && !ReferenceEquals(original.MediaSources[0].MediaStreams, enabled.MediaSources[0].MediaStreams)
+            && !ReferenceEquals(original.MediaSources[0].MediaStreams[0], enabled.MediaSources[0].MediaStreams[0]),
             "Playback responses, sources and streams must be cloned before editing cached data");
         Check(original.MediaSources[0].DefaultSubtitleStreamIndex == 7
             && original.MediaSources[0].TranscodingUrl!.Contains("SubtitleStreamIndex=7", StringComparison.Ordinal),
             "Applying a device policy must not mutate Jellyfin's cached source or encoding URL");
-        Check(disabled.PlaySessionId == original.PlaySessionId && disabled.MediaSources[0].Name == original.MediaSources[0].Name
-            && disabled.MediaSources[0].MediaStreams[0].Codec == "ass" && disabled.MediaSources[0].MediaStreams[0].IsForced,
+        Check(enabled.PlaySessionId == original.PlaySessionId && enabled.MediaSources[0].Name == original.MediaSources[0].Name
+            && enabled.MediaSources[0].MediaStreams[0].Codec == "ass" && enabled.MediaSources[0].MediaStreams[0].IsForced,
             "Unrelated playback, source and subtitle metadata must survive cloning");
-        CheckUrl(disabled.MediaSources[0].TranscodingUrl!, "-1", "token+value", "2");
         var duplicateQuery = PlaybackInfo();
         duplicateQuery.MediaSources[0].TranscodingUrl = "/stream?SubtitleStreamIndex=7&subtitleStreamIndex=11&api_key=token%2Bvalue&AudioStreamIndex=2&custom=a%26b#fragment";
-        CheckUrl(PlaybackSubtitlePolicyFilter.Apply(duplicateQuery, off).MediaSources[0].TranscodingUrl!, "-1", "token+value", "2");
+        CheckUrl(PlaybackSubtitlePolicyFilter.Apply(duplicateQuery, german).MediaSources[0].TranscodingUrl!, "11", "token+value", "2");
 
-        var german = store.Set(userId, "native-device", new[] { first }, true, "de");
-        var enabled = PlaybackSubtitlePolicyFilter.Apply(original, german);
         Check(enabled.MediaSources[0].DefaultSubtitleStreamIndex == 11, "On must match ISO-2 de to ISO-3 deu and select the actual subtitle stream index");
         CheckUrl(enabled.MediaSources[0].TranscodingUrl!, "11", "token+value", "2");
 
@@ -69,9 +68,15 @@ internal static class PlaybackSubtitleTests
         original.MediaSources[0].DefaultSubtitleStreamIndex = 2; // Audio, not a subtitle.
         var firstSubtitle = PlaybackSubtitlePolicyFilter.Apply(original, german with { Language = "ja" });
         Check(firstSubtitle.MediaSources[0].DefaultSubtitleStreamIndex == 7, "An invalid default must fall back to the first real subtitle, never assumed index zero");
+        original.MediaSources[0].MediaStreams.Single(stream => stream.Index == 17).IsDefault = true;
+        Check(PlaybackSubtitlePolicyFilter.Apply(original, german with { Language = "ja" }).MediaSources[0].DefaultSubtitleStreamIndex == 17,
+            "With no matching language or usable source default, honor the track marked default");
+        original.MediaSources[0].DefaultSubtitleStreamIndex = null;
         original.MediaSources[0].MediaStreams = new List<MediaStream>();
         var noTracks = PlaybackSubtitlePolicyFilter.Apply(original, german);
-        Check(noTracks.MediaSources[0].DefaultSubtitleStreamIndex == -1, "On with no subtitle tracks must remain disabled");
+        Check(noTracks.MediaSources[0].DefaultSubtitleStreamIndex is null
+            && noTracks.MediaSources[0].TranscodingUrl == original.MediaSources[0].TranscodingUrl,
+            "An enabled override without available tracks must leave the host's subtitle negotiation alone");
 
         store.Set(userId, "native-device", new[] { first }, false, "");
         Check(!store.TryGet(userId, "native-device", Guid.NewGuid(), out _), "Unlisted playback must not receive a franchise subtitle override");
@@ -84,7 +89,7 @@ internal static class PlaybackSubtitleTests
         Check(!store.TryGet(userId, "native-device", first, out _), "Expired policies must not affect later playback");
         TestEnrollment(clock);
         await TestFilter(clock);
-        Console.WriteLine("PASS playback subtitle policies: forced/ASS Off, native queue scope, language indices, expiry, authenticated enrollment and immutable playback URLs");
+        Console.WriteLine("PASS playback subtitle policies: inherited defaults, native queue scope, language indices, expiry, authenticated enrollment and immutable playback URLs");
     }
 
     private static PlaybackInfoResponse PlaybackInfo() => new()
@@ -144,7 +149,7 @@ internal static class PlaybackSubtitleTests
         var item = Guid.NewGuid();
         var request = new FranchisePlaybackPreferencesController.PlaybackPreferencesRequest
         {
-            DeviceId = "native-device", ItemIds = new[] { item }, Enabled = false, Language = "de"
+            DeviceId = "native-device", ItemIds = new[] { item }, Enabled = true, Language = "de"
         };
         Check(controller.Save(request) is UnauthorizedResult, "Enrollment must require an authenticated Jellyfin user");
         controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("Jellyfin-UserId", user.Id.ToString("N")) }));
@@ -154,6 +159,9 @@ internal static class PlaybackSubtitleTests
             && JsonDocument.Parse(result.Content!).RootElement.TryGetProperty("expiresAt", out _),
             "An authenticated owner may enroll its active device and receives a camelCase expiry");
         Check(store.TryGet(user.Id, "native-device", item, out _), "Authorized enrollment must install the queue lease");
+        request.Enabled = false;
+        Check(controller.Save(request) is ContentResult && !store.TryGet(user.Id, "native-device", item, out _),
+            "Disabling the override must clear the previous device lease");
         var library = DispatchProxy.Create<ILibraryManager, Proxy>();
         ((Proxy)(object)library).Call = (method, _) => method.Name == "GetItemById" ? new AccessibleVideo { Id = item } : null;
         var mediaSources = DispatchProxy.Create<IMediaSourceManager, Proxy>();
@@ -234,7 +242,7 @@ internal static class PlaybackSubtitleTests
         var original = PlaybackInfo();
 
         async Task RunFilter(string actionName, ClaimsPrincipal identity, Guid? targetUser, bool expectedOverride,
-            bool enabled = false, bool actualController = true, string requestedSource = "source-a", string? bodySource = null,
+            bool enabled = true, bool actualController = true, string requestedSource = "source-a", string? bodySource = null,
             int expectedNegotiationIndex = 11, string expectedSource = "source-a", Guid? requestedItem = null,
             bool? queryIsPlayback = null, bool? bodyIsPlayback = null, bool? expectedLeaseRemaining = null)
         {
@@ -262,7 +270,7 @@ internal static class PlaybackSubtitleTests
             {
                 if (actionName == "GetPostedPlaybackInfo")
                 {
-                    var wanted = expectedOverride ? enabled ? expectedNegotiationIndex : -1 : 7;
+                    var wanted = expectedOverride ? expectedNegotiationIndex : 7;
                     Check(arguments["subtitleStreamIndex"] is int actual && actual == wanted && body.SubtitleStreamIndex == wanted,
                         "Only enrolled PlaybackInfo negotiation may change both the higher-precedence query index and body index");
                     if (expectedOverride)
@@ -274,7 +282,7 @@ internal static class PlaybackSubtitleTests
             if (expectedOverride)
             {
                 Check(result.Value is PlaybackInfoResponse applied && !ReferenceEquals(applied, original)
-                    && applied.MediaSources[0].DefaultSubtitleStreamIndex == (enabled ? 11 : -1),
+                    && applied.MediaSources[0].DefaultSubtitleStreamIndex == 11,
                     "The enrolled Jellyfin action must return a cloned response with the selected subtitle default");
             }
             else Check(ReferenceEquals(result.Value, original), "Unrelated actions, users and devices must retain the original response");
@@ -283,12 +291,12 @@ internal static class PlaybackSubtitleTests
                     "All unlisted PlaybackInfo probes must preserve the explicit native queue lease without receiving its policy");
         }
 
+        await RunFilter("GetPostedPlaybackInfo", Identity(user.Id), user.Id, false, enabled: false);
         await RunFilter("GetPostedPlaybackInfo", Identity(user.Id), user.Id, true);
-        await RunFilter("GetPostedPlaybackInfo", Identity(user.Id), user.Id, true, enabled: true);
-        await RunFilter("GetPostedPlaybackInfo", Identity(user.Id), user.Id, true, enabled: true, requestedSource: "SOURCE-A");
-        await RunFilter("GetPostedPlaybackInfo", Identity(user.Id), user.Id, true, enabled: true,
+        await RunFilter("GetPostedPlaybackInfo", Identity(user.Id), user.Id, true, requestedSource: "SOURCE-A");
+        await RunFilter("GetPostedPlaybackInfo", Identity(user.Id), user.Id, true,
             requestedSource: "", bodySource: "source-b", expectedNegotiationIndex: 31, expectedSource: "source-b");
-        await RunFilter("GetPostedPlaybackInfo", Identity(user.Id), user.Id, true, enabled: true,
+        await RunFilter("GetPostedPlaybackInfo", Identity(user.Id), user.Id, true,
             requestedSource: "  ", bodySource: "source-b", expectedNegotiationIndex: 31, expectedSource: "source-b");
         await RunFilter("GetPlaybackInfo", Identity(user.Id), user.Id, true);
         await RunFilter("GetPlaybackInfo", Identity(user.Id), user.Id, false,

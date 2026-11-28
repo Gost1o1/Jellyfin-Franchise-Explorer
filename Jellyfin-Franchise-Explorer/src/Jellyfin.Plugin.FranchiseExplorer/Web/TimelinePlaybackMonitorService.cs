@@ -111,7 +111,7 @@ public sealed class TimelinePlaybackMonitorService : IHostedService
         var key = WitnessKey(args);
         if (key is not null) _witnesses.TryRemove(key, out _);
         Observe(args);
-        Dispatch(args, false, true);
+        Dispatch(args, false, true, applySubtitlePreference: true);
     }
 
     private void OnProgress(object? sender, PlaybackProgressEventArgs args)
@@ -132,12 +132,13 @@ public sealed class TimelinePlaybackMonitorService : IHostedService
         Dispatch(args, completed, false);
     }
 
-    private void Dispatch(PlaybackProgressEventArgs args, bool completed, bool activePlaybackEvent)
+    private void Dispatch(PlaybackProgressEventArgs args, bool completed, bool activePlaybackEvent, bool applySubtitlePreference = false)
     {
         var userId = args.Session?.UserId ?? Guid.Empty;
         var sessionId = args.Session?.Id;
         var itemId = args.Item?.Id ?? Guid.Empty;
         if (userId == Guid.Empty || itemId == Guid.Empty || string.IsNullOrEmpty(sessionId)) return;
+        var startingSubtitleIndex = args.Session?.PlayState?.SubtitleStreamIndex;
 
         // Never await filesystem access in Jellyfin's media event callback.
         _ = Task.Run(async () =>
@@ -151,9 +152,9 @@ public sealed class TimelinePlaybackMonitorService : IHostedService
             {
                 _logger.LogWarning(ex, "Franchise Explorer: timeline progress was not persisted for this playback event.");
             }
-            if (activePlaybackEvent && _subtitles is not null)
+            if (applySubtitlePreference && _subtitles is not null)
             {
-                try { await _subtitles.EnforceAsync(args).ConfigureAwait(false); }
+                try { await _subtitles.ApplyAtStartAsync(args, startingSubtitleIndex).ConfigureAwait(false); }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Franchise Explorer: the subtitle preference could not be applied to the active franchise player.");

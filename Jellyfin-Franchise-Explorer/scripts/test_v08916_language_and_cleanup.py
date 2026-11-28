@@ -21,12 +21,10 @@ assert 'Weiterschauen' in home, 'German native row headings should be handled'
 assert 'id="language"' in config
 assert 'fe-subtitle-language:' in config
 assert 'fe-subtitle-language:' in timeline
-assert 'fe-subtitle-language:' in home
 assert 'subtitleLanguage:intent.subtitleLanguage' in timeline
 assert 'subtitleLanguage:owner.subtitleLanguage' in home
-assert 'function selectPreferredBrowserSubtitle(language)' in home
-assert "fetch(prefix+'/Users/Me'" in home
-assert 'SubtitleLanguagePreference' in config and 'SubtitleLanguagePreference' in home
+assert 'textTracks' not in home, 'The native player owns active subtitle track selection'
+assert 'SubtitleLanguagePreference' in config
 assert 'Use Jellyfin preference (' in config
 assert 'subtitleLanguagePreferenceKey()' in browse
 

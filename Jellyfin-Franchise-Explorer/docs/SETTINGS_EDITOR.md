@@ -17,11 +17,11 @@ Media dragging changes the order inside the same row. On touch screens, use the 
 
 ## Subtitle playback
 
-The subtitle switch applies when launching franchise playback and can update a currently playing franchise item. Off requests Jellyfin subtitle index `-1`, including forced, external and ASS subtitle streams. On chooses an available stream in the selected language, with the Jellyfin user's subtitle language as the default when no language is selected. Existing subtitles already burned into a source video cannot be removed.
+With **Override Jellyfin subtitles** off, Jellyfin makes its usual subtitle selection. Turning it on requests an available track in the selected language at playback start. **Use Jellyfin preference** reads the signed-in user's preferred language. Track changes made in the player stay in effect for the current item.
 
 The server records a temporary preference for the explicit item queue, signed-in user and selected playback device. This supports native queue advances while the web page is paused. It does not rewrite the Jellyfin user's settings. Each new franchise launch replaces the device's queue scope; it expires after twelve hours or a server restart. Replaying an enrolled item on that device during the scope can retain this preference. Unrelated items receive no override, and their metadata requests do not clear the active queue.
 
-If the server cannot confirm the preference, the launch shows an error instead of starting with an unconfirmed setting. A change during playback uses Jellyfin's subtitle command for that user's active device. Android 2.7.3 Integrated Player does not implement that live subtitle command; use the preference before launching or restarting playback. Its later queue entries also receive the saved choice during playback negotiation.
+If the server cannot confirm the preference, the launch shows an error instead of starting with an unconfirmed setting. Enabling the override or changing its language during playback requests a track from the active player. Turning off the override leaves the current track selected and restores Jellyfin’s usual selection for subsequent starts. Android 2.7.3 Integrated Player does not implement that live subtitle command; use the preference before launching or restarting playback. Its later queue entries also receive the saved choice during playback negotiation.
 
 Edits remain in the page until **Save changes**. Saving an individual settings dialog stages that edit; Cancel discards that dialog's pending edits. **Undo** restores prior staged edits. **Reload saved settings** reads the server configuration and keeps the prior draft available through Undo. A concurrent configuration change on the server blocks saving until the editor is reloaded.
 
@@ -83,8 +83,8 @@ Artwork regression: install Playwright Chromium and Firefox, then run `python3 s
 
 ## Subtitle preference scope
 
-**Enable subtitles** and the selected language are account preferences for Franchise Explorer playback. The latest server preference takes precedence over stale browser storage or an older queued playback request. They do not change Jellyfin's general library playback defaults for other titles or accounts.
+**Override Jellyfin subtitles** and the selected language are account preferences for Franchise Explorer playback. The latest server preference takes precedence over stale browser storage or an older queued playback request. They do not change Jellyfin's general library playback defaults for other titles or accounts.
 
-Off is applied to playback negotiation and to the active enrolled player. Web playback clears both primary and remembered secondary/custom subtitle renderers through Jellyfin's player commands; the policy follows actual playback starts and episode changes instead of ending after a few startup timers. Native correction uses the same account preference and active franchise session and requires the client's supported subtitle command; negotiation remains scoped to the franchise queue.
+When enabled, the override applies at the start of each enrolled queue item. A native player that exposes Jellyfin’s subtitle command can also receive the preferred track at startup.
 
 Preferences are stored in the plugin data folder separately from the global franchise configuration. Back up that folder to retain them. After updating the plugin, restart Jellyfin and hard-refresh the Web client so the new player bridge is loaded. Actual app behavior still needs validation on the target client.

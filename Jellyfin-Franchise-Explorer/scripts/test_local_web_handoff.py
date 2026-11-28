@@ -29,7 +29,7 @@ with sync_playwright() as pw:
      if(String(path).endsWith('/FranchiseExplorer/PlaybackPreferences')){
        const body=JSON.parse(options.body);
        if(body.deviceId!=='THIS-DEVICE'||body.enabled!==false||body.itemIds[0]!==movie)throw Error('Wrong subtitle enrollment scope');
-       window.enrolled.push(body);return ok({enabled:false,language:'eng',subtitleStreamIndex:-1,mediaSourceId:'SOURCE'});
+       window.enrolled.push(body);return ok({enabled:false,language:'eng',subtitleStreamIndex:null,mediaSourceId:null});
      }
      if(String(path).includes('/Sessions'))return ok([{Id:'SESSION1',UserId:uid,DeviceId:'THIS-DEVICE',Client:'Jellyfin Web',PlayState:{PositionTicks:window.ticks*10000000,IsPaused:false},NowPlayingItem:window.started?{Id:movie}:null}]);
      if(String(path).endsWith('/Activate')&&options.method==='POST'){window.saved.push(JSON.parse(options.body));return ok({rowId:row,index:0,itemId:movie,playbackMode:'playing',sessionId:'SESSION1'});}

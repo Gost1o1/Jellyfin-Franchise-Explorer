@@ -64,6 +64,11 @@ public sealed class PlaybackSubtitlePolicyStore(TimeProvider? clock = null)
             return true;
         }
     }
+
+    public void Clear(Guid user, string device)
+    {
+        lock (_gate) _leases.Remove((user, device));
+    }
 }
 
 /// <summary>Uses claims created by Jellyfin's TokenAuthenticationHandler, never request-supplied user IDs.</summary>
@@ -119,6 +124,18 @@ public sealed class PlaybackSubtitlePolicyFilter(
             await next().ConfigureAwait(false);
             return;
         }
+        var requestedIndex = Argument(context, "subtitleStreamIndex")
+            ?? body?.GetType().GetProperty("SubtitleStreamIndex")?.GetValue(body);
+        // Jellyfin Web renegotiates playback when switching to or from a
+        // transcoded subtitle track. Preserve that selection and its stream URL.
+        if (action.MethodInfo.Name == "GetPostedPlaybackInfo" && requestedIndex is int
+            && sessions.Sessions.Any(session => session.UserId == user
+                && string.Equals(session.DeviceId, device, StringComparison.Ordinal)
+                && session.NowPlayingItem?.Id == item))
+        {
+            await next().ConfigureAwait(false);
+            return;
+        }
         FranchiseViewerPreference? saved = null;
         try { saved = preferences?.Get(user); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
@@ -127,16 +144,16 @@ public sealed class PlaybackSubtitlePolicyFilter(
         // Inherit account preferences only for an explicitly active franchise queue.
         // Keep fallback local to this request so a tentative arm cannot grant a
         // device a lease that survives activation on another session.
-        if (!enrolled && saved?.HasPreference == true && timelines is not null
+        if (!enrolled && saved is { HasPreference: true, SubtitleEnabled: true } && timelines is not null
             && timelines.TryQueue(user, device, item, sessions, out _))
-            policy = new PlaybackSubtitlePolicy(saved.SubtitleEnabled, saved.SubtitleLanguage, DateTimeOffset.UtcNow.AddMinutes(2));
-        if (policy is null)
+            policy = new PlaybackSubtitlePolicy(true, saved.SubtitleLanguage, DateTimeOffset.UtcNow.AddMinutes(2));
+        if (policy?.Enabled != true || saved is { HasPreference: true, SubtitleEnabled: false })
         {
             await next().ConfigureAwait(false);
             return;
         }
         if (saved?.HasPreference == true)
-            policy = policy with { Enabled = saved.SubtitleEnabled, Language = saved.SubtitleLanguage.Length > 0
+            policy = policy with { Language = saved.SubtitleLanguage.Length > 0
                 ? saved.SubtitleLanguage : users.GetUserById(user)?.SubtitleLanguagePreference ?? string.Empty };
 
         if (action.MethodInfo.Name == "GetPostedPlaybackInfo")
@@ -150,12 +167,12 @@ public sealed class PlaybackSubtitlePolicyFilter(
                 : mediaSources.GetStaticMediaSources(libraryItem, false, account)
                 .FirstOrDefault(candidate => string.IsNullOrWhiteSpace(requestedSource)
                     || string.Equals(candidate.Id, requestedSource, StringComparison.OrdinalIgnoreCase));
-            var index = source is null ? (policy.Enabled ? (int?)null : -1) : SelectIndex(source, policy);
-            if (index.HasValue)
+            var index = source is null ? -1 : SelectIndex(source, policy);
+            if (index >= 0)
             {
                 // Query arguments take precedence over the body in Jellyfin's controller.
-                context.ActionArguments["subtitleStreamIndex"] = index.Value;
-                SetBody(body, "SubtitleStreamIndex", index.Value);
+                context.ActionArguments["subtitleStreamIndex"] = index;
+                SetBody(body, "SubtitleStreamIndex", index);
                 if (!string.IsNullOrEmpty(source?.Id))
                 {
                     context.ActionArguments["mediaSourceId"] = source.Id;
@@ -179,6 +196,7 @@ public sealed class PlaybackSubtitlePolicyFilter(
 
     public static PlaybackInfoResponse Apply(PlaybackInfoResponse response, PlaybackSubtitlePolicy policy)
     {
+        if (!policy.Enabled) return response;
         // Jellyfin media metadata can be cached and shared across requests/users.
         var copy = JsonSerializer.Deserialize<PlaybackInfoResponse>(JsonSerializer.SerializeToUtf8Bytes(response))!;
         for (var i = 0; i < copy.MediaSources.Count; i++)
@@ -189,10 +207,8 @@ public sealed class PlaybackSubtitlePolicyFilter(
             source.TranscodeReasons = response.MediaSources[i].TranscodeReasons;
             source.DefaultAudioIndexSource = response.MediaSources[i].DefaultAudioIndexSource;
             var index = SelectIndex(source, policy);
+            if (index < 0) continue;
             source.DefaultSubtitleStreamIndex = index;
-            var secondary = source.GetType().GetProperty("DefaultSecondarySubtitleStreamIndex");
-            if (!policy.Enabled && secondary?.CanWrite == true && (secondary.PropertyType == typeof(int) || secondary.PropertyType == typeof(int?)))
-                secondary.SetValue(source, -1);
             source.TranscodingUrl = WithSubtitleIndex(source.TranscodingUrl, index);
             // Jellyfin 12.2 has no DirectStreamUrl member; support hosts exposing one without
             // introducing a dependency on their API assembly or losing other metadata.
@@ -212,6 +228,7 @@ public sealed class PlaybackSubtitlePolicyFilter(
         return matching.FirstOrDefault(stream => !stream.IsForced)?.Index
             ?? matching.FirstOrDefault()?.Index
             ?? subtitles.FirstOrDefault(stream => stream.Index == source.DefaultSubtitleStreamIndex)?.Index
+            ?? subtitles.FirstOrDefault(stream => stream.IsDefault)?.Index
             ?? subtitles.FirstOrDefault()?.Index ?? -1;
     }
 

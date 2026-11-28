@@ -259,7 +259,7 @@ These checkboxes are now located at the top of **Dashboard → Plugins → Franc
 
 | Setting | OFF (unchecked) | ON (checked) |
 | --- | --- | --- |
-| **Enable subtitles during Franchise Explorer playback** | Do not request subtitles from the plugin (default). | Request subtitles during supported plugin playback. Jellyfin client/player settings may override it. |
+| **Override Jellyfin subtitles** | Use Jellyfin’s usual subtitle selection (default). | Request a preferred starting track. You can still change tracks in the player. |
 | **Hide active franchise titles from Continue Watching and Next Up** | Keep active franchise titles in Jellyfin's native homepage rows (default). | Hide the currently active franchise show/movie from those **two** Jellyfin Web rows; leave **Continue Your Franchises** visible. Other unrelated titles remain. |
 
 The second switch is **ON = hide, OFF = show**, exactly as labeled. It is a **display-only** preference stored for the current Jellyfin user and browser; it does not change native watch data and will need to be set again on a different browser/device.
