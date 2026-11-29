@@ -23,18 +23,19 @@ HTML = '''<!doctype html><html><head><meta name="viewport" content="width=device
 </style></head><body><div class="homePage"><div id="homeTab" class="is-active">
 <div class="sections homeSectionsContainer" data-category="none">
 <section id="home-my-media" class="verticalSection section0"><h2 class="sectionTitle">My Media</h2>
-<div class="itemsContainer"><div class="card" data-id="collections"><div class="poster"></div><span>Collections</span></div>
+<div class="itemsContainer" data-fixture-row="native-my-media"><div class="card" data-id="collections"><div class="poster"></div><span>Collections</span></div>
 <div class="card" data-id="movies"><div class="poster"></div><span>Movies</span></div></div></section>
-<section class="verticalSection section1"><h2>Continue Watching</h2><div class="itemsContainer"><div class="card">A movie</div></div></section>
-</div></div></div></body></html>'''
+<section class="verticalSection section1"><h2>Continue Watching</h2>
+<div class="itemsContainer" data-fixture-row="native-continue-watching"><div class="card">A movie</div></div></section>
+</div></div></div><main id="movies-library" hidden><h1>Movies</h1></main></body></html>'''
 
 # Exact visibility contract from upstream scripts/homeScreen3.js:41–60.
 HIDE_NATIVE = '\n'.join([f'.section{number}:not([data-page])' for number in range(10)])
 HIDE_NATIVE = HIDE_NATIVE.replace('\n', ',\n') + '{display:none!important}'
 ENHANCED = '''<section class="verticalSection" data-section-id="my-media" data-category="none" style="order:5">
-<h2 class="sectionTitle">My Media</h2><div class="itemsContainer">
+<h2 class="sectionTitle">My Media</h2><div class="itemsContainer" data-fixture-row="kefin-my-media">
 <div class="card" data-type="CollectionFolder"><div class="poster"></div><span>Collections</span></div>
-<div class="card" data-type="CollectionFolder"><div class="poster"></div><span>Movies</span></div></div></section>'''
+<a class="card" data-type="CollectionFolder" href="#/movies"><div class="poster"></div><span>Movies</span></a></div></section>'''
 
 
 def enable(page, *, paint=True):
@@ -58,6 +59,40 @@ def single_visible(page):
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'Horizontal page overflow'
 
 
+def check_library_navigation(page):
+    page.evaluate('''() => {
+      const home=document.querySelector('.homePage');
+      const sections=home.querySelector('.homeSectionsContainer');
+      const library=document.querySelector('#movies-library');
+      window.__pausedRows=[];
+      for(const container of sections.querySelectorAll('[data-fixture-row]')){
+        container.pause=()=>window.__pausedRows.push(container.dataset.fixtureRow);
+      }
+      function renderRoute(){
+        home.hidden=location.hash==='#/movies';
+        library.hidden=!home.hidden;
+      }
+      home.querySelector('a[href="#/movies"]').addEventListener('click',event=>{
+        event.preventDefault();
+        // Jellyfin homesections.pause() calls pause() on every matching row.
+        for(const container of sections.querySelectorAll('.itemsContainer'))container.pause();
+        history.pushState(null,'',event.currentTarget.getAttribute('href'));
+        renderRoute();
+      });
+      window.addEventListener('popstate',renderRoute);
+    }''')
+    page.get_by_role('link', name='Movies', exact=True).click()
+    page.wait_for_url(ORIGIN + BASE + '/web/index.html#/movies', timeout=5000)
+    expect(page.get_by_role('heading', name='Movies', exact=True)).to_be_visible()
+    assert page.evaluate('window.__pausedRows') == [
+        'native-my-media', 'native-continue-watching', 'kefin-my-media',
+    ]
+    page.go_back()
+    page.wait_for_url(ORIGIN + BASE + '/web/index.html#/home')
+    expect(page.locator('#movies-library')).to_be_hidden()
+    single_visible(page)
+
+
 def check(browser, width):
     page = browser.new_page(viewport={'width': width, 'height': 900})
     writes, errors = [], []
@@ -70,7 +105,7 @@ def check(browser, width):
         else:
             request.fulfill(status=200, content_type='application/json', body='[]')
     page.route(ORIGIN + '/**', route)
-    page.goto(ORIGIN + BASE + '/web/index.html')
+    page.goto(ORIGIN + BASE + '/web/index.html#/home')
     page.add_script_tag(content=SCRIPT)
     expect(page.locator('#home-my-media ' + TILE)).to_be_visible()
     assert page.locator(SHELF).count() == 0
@@ -85,6 +120,7 @@ def check(browser, width):
     page.wait_for_timeout(100)
     single_visible(page)
     assert page.locator('[data-section-id="my-media"] .card').count() == 2
+    check_library_navigation(page)
 
     # Native menu and keyboard navigation stay usable on the standalone shelf.
     page.locator(TILE + ' .fe-settings-toggle').focus()

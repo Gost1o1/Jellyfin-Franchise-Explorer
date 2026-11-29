@@ -1,5 +1,5 @@
 /*
- * Jellyfin Franchise Explorer — opt-in Jellyfin Web integration (v0.8.9.36).
+ * Jellyfin Franchise Explorer — opt-in Jellyfin Web integration (v0.8.9.37).
  * Adds ONE visual link in My Media, or its own shelf on Enhanced Home. It does not create a
  * Jellyfin library, alter user preferences, or modify the server's media.
  * Requires a compatible JavaScript injector to run in jellyfin-web.
@@ -9,7 +9,7 @@
   'use strict';
 
   // Programmatic registration plus a manual fallback must not create two observers.
-  window.__franchiseExplorerUiVersion = '0.8.9.36';
+  window.__franchiseExplorerUiVersion = '0.8.9.37';
   if (window.__franchiseExplorerMyMediaTileLoaded) return;
   window.__franchiseExplorerMyMediaTileLoaded = true;
   // Replaced with a data URI when registered by the plugin host service.
@@ -59,7 +59,7 @@
     style.id = STYLE_ID;
     style.textContent = `
       #${SECTION_ID} { --fe-home-tile-width:clamp(156px,22vw,260px); padding:0 3.3% 20px; box-sizing:border-box; min-width:0; }
-      #${SECTION_ID} .itemsContainer { display:flex; align-items:flex-start; gap:12px; max-width:100%; }
+      #${SECTION_ID} .fe-home-shelf-items { display:flex; align-items:flex-start; gap:12px; max-width:100%; }
       #${SECTION_ID} .fe-standalone-reference { flex:0 0 var(--fe-home-tile-width); width:var(--fe-home-tile-width); }
       #${SECTION_ID} .fe-standalone-reference .cardScalable { position:relative; padding-top:56.25%; }
       #${SECTION_ID} .fe-standalone-reference .cardImageContainer { position:absolute; inset:0; border-radius:6px; }
@@ -208,10 +208,12 @@
       section.style.order = '7';
       const heading = document.createElement('h2');
       heading.className = 'sectionTitle'; heading.textContent = 'Franchises';
-      const content = document.createElement('div'); content.className = 'itemsContainer';
+      // Jellyfin calls pause() on every .itemsContainer in its Home sections.
+      // This shelf is plain markup and does not take part in that lifecycle.
+      const content = document.createElement('div'); content.className = 'fe-home-shelf-items';
       section.append(heading, content); host.append(section);
     }
-    const container = section.querySelector('.itemsContainer');
+    const container = section.querySelector('.fe-home-shelf-items');
     // Enhanced Home can disable My Media or render it as small buttons. Use
     // independent card scaffolding rather than cloning a hidden/absent card.
     if (!standaloneReference) {
@@ -296,7 +298,7 @@
       }
     }
     tile.id = TILE_ID;
-    tile.setAttribute('data-fe-version','0.8.9.36');
+    tile.setAttribute('data-fe-version','0.8.9.37');
     tile.setAttribute('aria-label','Open Franchises');
     tile.setAttribute('href',browseUrl());
     // Native actions from a cloned Collections card cannot operate on the
@@ -426,7 +428,7 @@
       if (sourceScalable) observedResize.observe(sourceScalable);
     }
     tile.setAttribute('href',browseUrl());
-    tile.setAttribute('data-fe-version','0.8.9.36');
+    tile.setAttribute('data-fe-version','0.8.9.37');
   }
 
   function schedule() {
@@ -459,7 +461,7 @@
   window.addEventListener('resize', schedule);
 })();
 
-/* v0.8.9.36 — Per-user franchise resume cards and in-place playback shortcuts on Jellyfin Web's home.
+/* v0.8.9.37 — Per-user franchise resume cards and in-place playback shortcuts on Jellyfin Web's home.
  * Jellyfin regularly replaces the home DOM, including after a refresh and
  * client-side navigation. Reattach the same widget rather than waiting for the
  * next API poll, and keep a short session-scoped cache for hard refreshes.
@@ -469,16 +471,16 @@
   'use strict';
   // An older Injector script may still be running. Never let its shared v1
   // marker block the newer in-place playback actions from initializing.
-  if (window.__franchiseTimelineHomeVersion === '0.8.9.36') return;
-  window.__franchiseTimelineHomeVersion = '0.8.9.36';
+  if (window.__franchiseTimelineHomeVersion === '0.8.9.37') return;
+  window.__franchiseTimelineHomeVersion = '0.8.9.37';
   window.__franchiseTimelineHomeLoaded = true;
   const WIDGET_ID = 'franchise-timeline-resume';
   // Versioned styles take precedence if an earlier Injector script left its
   // stylesheet in the page before the new registration initialized.
-  const STYLE_ID = 'franchise-timeline-resume-style-v08936';
+  const STYLE_ID = 'franchise-timeline-resume-style-v08937';
   const NATIVE_HIDE_STYLE_ID = 'fe-native-franchise-row-filter-style';
   const NATIVE_HIDE_CLASS = 'fe-native-franchise-row-hidden';
-  const CACHE_PREFIX = 'fe-franchise-home-v08936:';
+  const CACHE_PREFIX = 'fe-franchise-home-v08937:';
   const MAX_CARDS = 8;
   const phonePortrait = () => window.matchMedia('(orientation: portrait) and (max-width: 700px)').matches;
   const GUID = /^[a-f0-9]{32}$|^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -678,7 +680,7 @@
       // Legacy Injector registrations may leave a second tracker with the
       // exact same DOM id. Hide it so its native confirm/resume menu cannot
       // be clicked accidentally after the upgraded script becomes active.
-      '#'+WIDGET_ID+':not([data-fe-version="0.8.9.36"]){display:none!important}',
+      '#'+WIDGET_ID+':not([data-fe-version="0.8.9.37"]){display:none!important}',
       '#'+WIDGET_ID+'{box-sizing:border-box;width:100%;min-width:0;padding:10px max(16px,2.5vw) 16px;color:#fff}',
       '#'+WIDGET_ID+' h2{font-size:1.32rem;margin:8px 0 15px;font-weight:600}',
       '#'+WIDGET_ID+' .fe-resume-grid{display:flex;gap:16px;flex-wrap:wrap;align-items:stretch}',
@@ -721,8 +723,8 @@
   // TimelineManager renders the SAME list as Browse, but Jellyfin Home does
   // not load Browse's stylesheet. The modal is appended to document.body.
   function ensureHomeTimelineStyle() {
-    if (document.getElementById('fe-home-timeline-dialog-style-v08936')) return;
-    const style=document.createElement('style');style.id='fe-home-timeline-dialog-style-v08936';
+    if (document.getElementById('fe-home-timeline-dialog-style-v08937')) return;
+    const style=document.createElement('style');style.id='fe-home-timeline-dialog-style-v08937';
     style.textContent=[
       '.timeline-dialog-mask{position:fixed;inset:0;z-index:2147483630;background:#050709e8;backdrop-filter:blur(2px);display:grid;place-items:center;padding:12px;overscroll-behavior:contain}',
       '.timeline-dialog-mask.fe-home-chronological-modal .timeline-dialog{width:min(830px,100%);max-height:min(88dvh,810px)}',
@@ -953,7 +955,7 @@
       widget.id = WIDGET_ID;
       widget.setAttribute('aria-label', 'Continue Your Franchises');
     }
-    widget.setAttribute('data-fe-version','0.8.9.36');
+    widget.setAttribute('data-fe-version','0.8.9.37');
     // Jellyfin's home view can destroy and recreate this entire parent.
     // Keep our rendered widget and reattach immediately after the native row.
     if (widget.parentElement !== anchor.parentElement || anchor.nextElementSibling !== widget)
@@ -1282,7 +1284,7 @@
     } catch (error) {
       // Transient errors must not erase the user's most recent cards. Log only
       // the status/error class (never an auth header, token or user ID).
-      console.warn('[Franchise Explorer 0.8.9.36] Home tracker refresh failed:', error?.message || 'unknown error');
+      console.warn('[Franchise Explorer 0.8.9.37] Home tracker refresh failed:', error?.message || 'unknown error');
       window.FranchiseExplorerReportError?.('home', error?.message || 'Home tracker refresh failed');
       trackerError = 'Could not load franchise watch orders. Retrying automatically…';
       scheduleMount();
@@ -1319,8 +1321,8 @@
   'use strict';
   // Older Injector scripts can coexist after an upgrade. A boolean-only
   // guard would silently retain their details-page/autoresume behavior.
-  if(window.__franchiseAutoplayBridgeVersion==='0.8.9.36')return;
-  window.__franchiseAutoplayBridgeVersion='0.8.9.36';
+  if(window.__franchiseAutoplayBridgeVersion==='0.8.9.37')return;
+  window.__franchiseAutoplayBridgeVersion='0.8.9.37';
   window.__franchiseAutoplayBridgeLoaded=true;
   let currentKey='',attempts=0,scheduled=false,routeSettlingSince=0;
   const MAX_ATTEMPTS=36;
@@ -1972,7 +1974,7 @@
   // Explicit `play` with position 0 is essential for restart-current: native
   // Jellyfin's Resume action otherwise restores its separate watched offset.
   window.FranchiseExplorerNativePlayback={
-    version:'0.8.9.36',
+    version:'0.8.9.37',
     play(id,options={}){
       if(!/^[a-f0-9-]{32,36}$/i.test(id))return false;
       const androidLaunch=playAndroidIntegrated(id,options);
@@ -2040,6 +2042,9 @@
           // media IDs remain repeated references in their exact saved order.
           shortcutHost=document.createElement('div');
           shortcutHost.className='itemsContainer fe-native-timeline-queue';
+          // Play-all-from-here looks for this class. If Home is paused before
+          // the temporary shortcut is cleaned up, discard the helper.
+          shortcutHost.pause=()=>shortcutHost.remove();
           shortcutHost.style.cssText=wrapper.style.cssText;
           shortcutHost.setAttribute('aria-hidden','true');
           shortcutHost.fetchData=()=>Promise.resolve({Items:queue.items,TotalRecordCount:queue.items.length});
