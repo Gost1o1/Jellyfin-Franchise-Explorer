@@ -10,7 +10,7 @@ for needle in ("This browser (local playback",'playHere(row,queue,index','homeOn
                'FranchiseExplorerNativePlayback',"'fe-local-timeline-v1:'",
                'localStorage.setItem(this.handoffKey()',"select.value='__local__'"):
     assert needle in js,needle
-for needle in ('confirmLocalTimeline(expectedId)','feLocalTimeline',"sessionId:started.Id",'/Activate','window.__franchiseAutoplayBridgeLoaded',"lastFollowKey",'localStorage.removeItem(intent.key)'):
+for needle in ('confirmLocalTimeline(expectedId,resumeSession)','feLocalTimeline',"sessionId:started.Id",'/Activate','window.__franchiseAutoplayBridgeLoaded',"lastFollowKey",'localStorage.removeItem(intent.key)'):
     assert needle in bridge,needle
 assert 'if(!intent.replayOnly)' in bridge
 assert 'localVideoAdvancing(videoStart)' in bridge and 'DeviceId' in bridge

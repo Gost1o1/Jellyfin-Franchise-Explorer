@@ -28,6 +28,7 @@ let parent=null,clicks=0,verified=0,forced=0;
 let resolvePreferences,rejectPreferences;
 let preferenceRequest;
 const preferenceErrors=[];
+const playbackErrors=[];
 const timers=[];
 function element(){return {dataset:{},style:{},isConnected:true,children:[],setAttribute(){},
   appendChild(child){this.children.push(child)},click(){clicks++},remove(){this.isConnected=false}};}
@@ -41,6 +42,7 @@ const context={
     return new Promise((resolve,reject)=>{resolvePreferences=resolve;rejectPreferences=reject;});
   },
   nativeSubtitleFailure:error=>preferenceErrors.push(error.message),
+  nativePlaybackFailure:error=>playbackErrors.push(error.message),
   armPlaybackReturn:()=>{},
   localStorage:{setItem(){}},enforceStartOver:()=>{forced++},
   confirmLocalTimeline:async()=>{verified++},
@@ -90,7 +92,8 @@ assert.equal(native.play(id,{}),true);
 resolvePreferences({subtitleEnabled:false,subtitleStreamIndex:null});
 await new Promise(setImmediate);
 assert.equal(parent.children[2].isConnected,false);
-assert.equal(preferenceErrors.at(-1),'Playback preparation failed',
+assert.deepEqual(preferenceErrors,['Enrollment failed']);
+assert.deepEqual(playbackErrors,['Playback preparation failed'],
   'An exception after successful enrollment must reach the visible error handler');
 assert.equal(clicks,1);
 console.log('v0.8.9.34 native home playback contract passed (offline DOM simulation; live Jellyfin still required).');
