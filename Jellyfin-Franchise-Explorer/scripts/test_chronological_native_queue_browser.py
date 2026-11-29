@@ -19,13 +19,13 @@ X2, Y3, MOVIE, X3 = [f'{value:032x}' for value in (101, 102, 103, 104)]
 
 def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, replay=False,
             tracked=True, hold=False, failed_seek=False, remote_only=False, hold_sessions=False,
-            hide_local_from_controllable=False, fail_enrollment=False):
+            hide_local_from_controllable=False, fail_enrollment=False, seek_report_delay=0, seek_report_offset=0):
     page = browser.new_page()
     page.route('http://jellyfin.test/**', lambda route: route.fulfill(content_type='text/html', body='''
         <div class="homeTab"><div class="itemsContainer"></div></div>
         <video style="width:320px;height:180px"></video>'''))
     page.goto('http://jellyfin.test/web/index.html#/home')
-    page.evaluate('''({uid,row,ids,index,position,x2,y3,movie,x3,legacy,replay,tracked,hold,failedSeek,remoteOnly,holdSessions,hideLocalFromControllable,failEnrollment})=>{
+    page.evaluate('''({uid,row,ids,index,position,x2,y3,movie,x3,legacy,replay,tracked,hold,failedSeek,remoteOnly,holdSessions,hideLocalFromControllable,failEnrollment,seekReportDelay,seekReportOffset})=>{
       window.nativeCalls=[];window.nativeExpansions=0;window.seeks=[];window.writes=[];window.itemQueries=[];
       window.sessionQueries=[];
       window.started=false;window.currentId='';window.seconds=0;window.hold=hold;window.releaseItems=null;
@@ -76,7 +76,11 @@ def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, r
         }
         if(url.pathname==='/Sessions/SESSION/Playing/Seek'){
           const target=Number(url.searchParams.get('SeekPositionTicks'));window.seeks.push(target);
-          if(!failedSeek)window.seconds=target/10000000;
+          if(!failedSeek){
+            const applySeek=()=>{window.seconds=target/10000000+seekReportOffset;};
+            if(seekReportDelay)setTimeout(applySeek,seekReportDelay);
+            else applySeek();
+          }
           return new Response(null,{status:204});
         }
         if(url.pathname.endsWith('/Activate')){
@@ -91,7 +95,8 @@ def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, r
     }''', dict(uid=UID, row=ROW, ids=identifiers, index=index, position=position, x2=X2, y3=Y3, movie=MOVIE,
               x3=X3, legacy=legacy_device, replay=replay, tracked=tracked, hold=hold, failedSeek=failed_seek,
               remoteOnly=remote_only, holdSessions=hold_sessions,
-              hideLocalFromControllable=hide_local_from_controllable, failEnrollment=fail_enrollment))
+              hideLocalFromControllable=hide_local_from_controllable, failEnrollment=fail_enrollment,
+              seekReportDelay=seek_report_delay, seekReportOffset=seek_report_offset))
     page.add_script_tag(content=NATIVE)
     page.add_script_tag(content=CLIENT)
     page.add_script_tag(content=SCRIPT)
@@ -192,10 +197,21 @@ def run():
                 page.wait_for_timeout(300)
                 assert page.evaluate('window.nativeCalls.length') == 0, 'Stale async queue must not launch after '+change+' change'
                 page.close()
+            position = 1250000000
+            page = fixture(browser, [X2,Y3], index=1, position=position, seek_report_delay=6000,
+                           seek_report_offset=6, hide_local_from_controllable=True)
+            page.wait_for_function('window.writes.some(value=>value.kind==="activate")', timeout=15000)
+            activation = page.evaluate('window.writes.find(value=>value.kind==="activate")')
+            assert activation['seconds'] >= position / 10000000 + 6, 'Activation must follow the delayed position report'
+            assert page.evaluate('window.seeks') == [position], 'Delayed resume confirmation must not issue a second seek'
+            page.get_by_text('Chronological timeline tracking is active on this player.').wait_for(timeout=5000)
+            page.close()
+            print('PASS resume confirms a delayed Jellyfin position report six seconds beyond the saved position')
+
             page=fixture(browser,[X2,Y3],index=1,position=1250000000,failed_seek=True)
             page.wait_for_function('window.seeks.length===1')
             notice = page.locator('#fe-local-playback-notice')
-            notice.wait_for(timeout=10000)
+            notice.wait_for(timeout=22000)
             text = notice.inner_text()
             assert 'did not confirm' in text and 'chronological resume position' in text, text
             assert 'subtitle' not in text.lower(), text
