@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.8.9.34",
+        "changelog": "https://github.com/Gost1o1/Jellyfin-Franchise-Explorer/releases/tag/v0.8.9.34",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/Gost1o1/Jellyfin-Franchise-Explorer/releases/download/v0.8.9.34/franchise-explorer_0.8.9.34.zip",
+        "checksum": "3886ab2a4e14d76363af07ad6facae45",
+        "timestamp": "2026-11-29T00:48:14Z"
+      },
+      {
         "version": "0.8.9.33",
         "changelog": "https://github.com/Gost1o1/Jellyfin-Franchise-Explorer/releases/tag/v0.8.9.33",
         "targetAbi": "12.0.0.0",
