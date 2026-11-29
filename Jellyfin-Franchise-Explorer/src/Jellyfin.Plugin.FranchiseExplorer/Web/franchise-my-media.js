@@ -1498,7 +1498,7 @@
     }
     return false;
   }
-  async function confirmLocalTimeline(expectedId){
+  async function confirmLocalTimeline(expectedId,resumeSession){
     if(pendingCheck)return;
     pendingCheck=true;
     try{
@@ -1513,16 +1513,19 @@
         return;
       }
       let started=null;
-      const idOfThisDevice=deviceId();
+      const idOfThisDevice=resumeSession?.DeviceId||deviceId();
+      const sessionQuery=resumeSession?'/Sessions?deviceId='+encodeURIComponent(idOfThisDevice)
+        :'/Sessions?ControllableByUserId='+encodeURIComponent(auth.UserId);
       const videoStart=new Map();
       const firstTicks=new Map();
       for(let i=0;i<24;i++){
         await new Promise(resolve=>setTimeout(resolve,750));
         const videoAdvancing=localVideoAdvancing(videoStart);
-        const sessions=await api('/Sessions?ControllableByUserId='+encodeURIComponent(auth.UserId),auth);
+        const sessions=await api(sessionQuery,auth);
         const matchingItems=(sessions||[]).filter(s=>
           itemMatch(s.UserId,auth.UserId)
-          &&itemMatch(s.NowPlayingItem?.Id,expectedId));
+          &&itemMatch(s.NowPlayingItem?.Id,expectedId)
+          &&(!resumeSession||s.Id===resumeSession.Id));
         const directMatch=matchingItems.filter(s=>idOfThisDevice && String(s.DeviceId||'')===idOfThisDevice);
         // Some WebView/JS Injector versions use a different localStorage
         // device-id key than the server's Session.DeviceId. If exactly ONE
@@ -1530,7 +1533,7 @@
         // the local video is stronger evidence than an out-of-date device id.
         // Never guess if multiple same-title sessions are connected.
         const matches=directMatch.length?directMatch:
-          (videoAdvancing && matchingItems.length===1?matchingItems:[]);
+          (!resumeSession&&videoAdvancing&&matchingItems.length===1?matchingItems:[]);
         for(const session of matches){
           const position=Number(session.PlayState?.PositionTicks)||0;
           const previous=firstTicks.get(session.Id);
@@ -1781,6 +1784,10 @@
     console.error('Franchise Explorer: subtitle preferences could not be applied',error);
     showLocalNotice('Could not apply subtitle preferences. '+(error?.message||'Reload Jellyfin and retry playback.'));
   }
+  function nativePlaybackFailure(error){
+    console.error('Franchise Explorer: chronological playback request failed',error);
+    showLocalNotice(error?.message||'Could not start chronological playback. Retry from Franchises.');
+  }
   function nativeAndroidQueue(id,intent){
     if(intent?.replayOnly)return [{Id:id}]; // Watch once must not track/chain.
     const state=intent?.state;
@@ -1855,8 +1862,11 @@
       try{
         const address=new URL(liveClient.serverAddress(),location.href);
         const root=((location.pathname||'').match(/^(.*?)\/web(?:\/|$)/i)||[])[1]||'';
+        // Jellyfin Web encodes the ID for its auth header. Session.DeviceId
+        // contains the server's decoded value.
         currentDevice=itemMatch(liveClient.getCurrentUserId(),auth.UserId)&&address.origin===location.origin
-          &&address.pathname.replace(/\/+$/,'')===root.replace(/\/+$/,'')?liveClient.deviceId():'';
+          &&address.pathname.replace(/\/+$/,'')===root.replace(/\/+$/,'')
+          ?decodeURIComponent(liveClient.deviceId()||''):'';
       }catch(_){currentDevice='';}
     }
     const launch=localIntent(auth);
@@ -1865,11 +1875,15 @@
       return !!currentAuth&&itemMatch(currentAuth.UserId,auth.UserId)&&itemMatch(currentAuth.Id||currentAuth.ServerId,auth.Id||auth.ServerId)
         &&!!intent&&!!launch&&intent.created===launch.created&&intent.rowId===launch.rowId&&itemMatch(intent.expectedId,id);
     };
-    for(let attempt=0;attempt<24;attempt++){
+    const sessionQuery='/Sessions?deviceId='+encodeURIComponent(currentDevice);
+    const matches=session=>itemMatch(session.UserId,auth.UserId)&&itemMatch(session.NowPlayingItem?.Id,id)
+      &&String(session.DeviceId||'')===currentDevice;
+    for(let attempt=0;currentDevice&&attempt<24;attempt++){
       if(!stillCurrent())return;
-      const sessions=await api('/Sessions?ControllableByUserId='+encodeURIComponent(auth.UserId),auth);
-      const matching=(sessions||[]).filter(session=>itemMatch(session.UserId,auth.UserId)&&itemMatch(session.NowPlayingItem?.Id,id));
-      const direct=matching.filter(session=>currentDevice&&String(session.DeviceId||'')===currentDevice);
+      // The remote-control filter omits Web sessions without remote-control
+      // capability. Verify this browser's exact device and account instead.
+      const sessions=await api(sessionQuery,auth);
+      const direct=(sessions||[]).filter(matches);
       const video=[...document.querySelectorAll('video')].find(element=>!element.paused&&element.readyState>=2&&element.getClientRects().length);
       if(direct.length===1&&video){
         if(!stillCurrent())return;
@@ -1877,9 +1891,8 @@
         let confirmed=false;
         for(let check=0;check<12;check++){
           if(!stillCurrent())return;
-          const observed=await api('/Sessions?ControllableByUserId='+encodeURIComponent(auth.UserId),auth);
-          const session=(observed||[]).find(value=>value.Id===direct[0].Id&&itemMatch(value.UserId,auth.UserId)
-            &&String(value.DeviceId||'')===currentDevice&&itemMatch(value.NowPlayingItem?.Id,id));
+          const observed=await api(sessionQuery,auth);
+          const session=(observed||[]).find(value=>value.Id===direct[0].Id&&matches(value));
           if(session&&Math.abs(Number(session.PlayState?.PositionTicks)-positionTicks)<50000000){confirmed=true;break;}
           await new Promise(resolve=>setTimeout(resolve,400));
         }
@@ -1889,7 +1902,7 @@
         if(latest&&latest.created===launch.created&&latest.rowId===launch.rowId&&itemMatch(latest.expectedId,id)){
           latest.resumeSeekPending=false;localStorage.setItem(latest.key,JSON.stringify(latest));
         }
-        return;
+        return direct[0];
       }
       await new Promise(resolve=>setTimeout(resolve,400));
     }
@@ -1998,8 +2011,12 @@
       };
       const webQueue=launchIntent&&!launchIntent.replayOnly&&Array.isArray(launchIntent.state?.queueKeys)
         ?prepareWebTimelineQueue(id,launchIntent,auth):Promise.resolve(null);
-      void Promise.all([prepareNativeSubtitles(id,options),webQueue]).then(([subtitles,queue])=>{
-        if(!wrapper.isConnected||!launchStillCurrent()){wrapper.remove();return;}
+      const preparedSubtitles=prepareNativeSubtitles(id,options).catch(error=>{
+        if(launchStillCurrent())nativeSubtitleFailure(error);
+        return null;
+      });
+      void Promise.all([preparedSubtitles,webQueue]).then(([subtitles,queue])=>{
+        if(!subtitles||!wrapper.isConnected||!launchStillCurrent()){wrapper.remove();return;}
         armPlaybackReturn(id,options.returnUrl||location.href);
         const intent=localIntent(auth);
         if(intent&&itemMatch(intent.expectedId,id)){
@@ -2037,9 +2054,10 @@
             setTimeout(()=>{wrapper.remove();shortcutHost?.remove();},250);
             const position=queue&&!options.startOver?Math.max(0,Number(options.positionTicks)||0):0;
             if(position)void seekVerifiedTimelineStart(id,position,auth)
-              .then(()=>launchStillCurrent()?confirmLocalTimeline(id):null).catch(nativeSubtitleFailure);
-            else void confirmLocalTimeline(id).catch(nativeSubtitleFailure);
-          }catch(error){wrapper.remove();shortcutHost?.remove();nativeSubtitleFailure(error);}
+              .then(resumeSession=>resumeSession&&launchStillCurrent()?confirmLocalTimeline(id,resumeSession):null)
+              .catch(error=>{if(launchStillCurrent())nativePlaybackFailure(error);});
+            else void confirmLocalTimeline(id).catch(nativePlaybackFailure);
+          }catch(error){wrapper.remove();shortcutHost?.remove();nativePlaybackFailure(error);}
         },0);
         // A theme or Jellyfin Web variant may not expose the delegated
         // shortcut listener. Keep Home visible and report the problem instead
@@ -2053,7 +2071,7 @@
           console.warn('Franchise Explorer: the native Jellyfin shortcut did not start video playback.');
           showLocalNotice('Could not start this item directly. Stay on Home and retry, or use Details if you prefer to inspect the title. The chronological timeline was not advanced.',13000);
         },12000);
-      }).catch(error=>{wrapper.remove();shortcutHost?.remove();if(launchStillCurrent())nativeSubtitleFailure(error);});
+      }).catch(error=>{wrapper.remove();shortcutHost?.remove();if(launchStillCurrent())nativePlaybackFailure(error);});
       return true;
     }
   };

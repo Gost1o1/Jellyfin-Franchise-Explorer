@@ -17,19 +17,24 @@ ROW = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 X2, Y3, MOVIE, X3 = [f'{value:032x}' for value in (101, 102, 103, 104)]
 
 
-def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, replay=False, tracked=True, hold=False, failed_seek=False, remote_only=False, hold_sessions=False):
+def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, replay=False,
+            tracked=True, hold=False, failed_seek=False, remote_only=False, hold_sessions=False,
+            hide_local_from_controllable=False, fail_enrollment=False):
     page = browser.new_page()
     page.route('http://jellyfin.test/**', lambda route: route.fulfill(content_type='text/html', body='''
         <div class="homeTab"><div class="itemsContainer"></div></div>
         <video style="width:320px;height:180px"></video>'''))
     page.goto('http://jellyfin.test/web/index.html#/home')
-    page.evaluate('''({uid,row,ids,index,position,x2,y3,movie,x3,legacy,replay,tracked,hold,failedSeek,remoteOnly,holdSessions})=>{
+    page.evaluate('''({uid,row,ids,index,position,x2,y3,movie,x3,legacy,replay,tracked,hold,failedSeek,remoteOnly,holdSessions,hideLocalFromControllable,failEnrollment})=>{
       window.nativeCalls=[];window.nativeExpansions=0;window.seeks=[];window.writes=[];window.itemQueries=[];
+      window.sessionQueries=[];
       window.started=false;window.currentId='';window.seconds=0;window.hold=hold;window.releaseItems=null;
       window.holdSessions=holdSessions;window.releaseSessions=null;
       localStorage.setItem('jellyfin_credentials',JSON.stringify({Servers:[{Id:'server',UserId:uid,AccessToken:'TEST',ManualAddress:location.origin}]}));
       localStorage.setItem('_deviceId2',legacy?'OLD-DEVICE':'THIS-DEVICE');
-      if(legacy)window.ApiClient={getCurrentUserId:()=>uid,serverAddress:()=>location.origin,deviceId:()=> 'THIS-DEVICE'};
+      const localDevice=legacy?'THIS/DEVICE':'THIS-DEVICE';
+      if(legacy)window.ApiClient={getCurrentUserId:()=>uid,serverAddress:()=>location.origin,
+        deviceId:()=>encodeURIComponent(localDevice)};
       window.nativeLibrary={
         [x2]:{Id:x2,Name:'Series X episode 2',Type:'Episode',MediaType:'Video',SeriesId:'series-x',ParentIndexNumber:1,IndexNumber:2},
         [y3]:{Id:y3,Name:'Series Y episode 3',Type:'Episode',MediaType:'Video',SeriesId:'series-y',ParentIndexNumber:1,IndexNumber:3},
@@ -49,7 +54,10 @@ def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, r
       const ok=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
       window.fetch=async(path,options={})=>{
         const url=new URL(path,location.origin);
-        if(url.pathname==='/FranchiseExplorer/PlaybackPreferences')return ok({enabled:false,subtitleStreamIndex:null});
+        if(url.pathname==='/FranchiseExplorer/PlaybackPreferences'){
+          if(failEnrollment)return new Response(null,{status:503});
+          return ok({enabled:false,subtitleStreamIndex:null});
+        }
         if(url.pathname==='/Items'){
           window.itemQueries.push(url.href);
           if(window.hold)await new Promise(resolve=>window.releaseItems=resolve);
@@ -57,9 +65,14 @@ def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, r
           return ok({Items:ids.map(id=>window.nativeLibrary[id]).filter(Boolean)});
         }
         if(url.pathname==='/Sessions'){
+          window.sessionQueries.push(url.search);
           if(window.holdSessions)await new Promise(resolve=>window.releaseSessions=resolve);
-          return ok([{Id:'SESSION',UserId:uid,DeviceId:remoteOnly?'REMOTE-DEVICE':'THIS-DEVICE',Client:'Jellyfin Web',
-            NowPlayingItem:window.started?{Id:window.currentId}:null,PlayState:{PositionTicks:window.seconds*10000000,IsPaused:!window.started}}]);
+          const session={Id:'SESSION',UserId:uid,DeviceId:remoteOnly?'REMOTE-DEVICE':localDevice,Client:'Jellyfin Web',
+            NowPlayingItem:window.started?{Id:window.currentId}:null,PlayState:{PositionTicks:window.seconds*10000000,IsPaused:!window.started}};
+          if(hideLocalFromControllable&&url.searchParams.has('ControllableByUserId'))
+            return ok([{...session,Id:'REMOTE-SESSION',DeviceId:'REMOTE-DEVICE'}]);
+          if(hideLocalFromControllable&&url.searchParams.get('deviceId')!==localDevice)return ok([]);
+          return ok([session]);
         }
         if(url.pathname==='/Sessions/SESSION/Playing/Seek'){
           const target=Number(url.searchParams.get('SeekPositionTicks'));window.seeks.push(target);
@@ -67,7 +80,8 @@ def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, r
           return new Response(null,{status:204});
         }
         if(url.pathname.endsWith('/Activate')){
-          window.writes.push({kind:'activate',body:JSON.parse(options.body),seconds:window.seconds});
+          window.writes.push({kind:'activate',body:JSON.parse(options.body),seconds:window.seconds,
+            sessionQueries:window.sessionQueries.slice()});
           window.state={...window.state,playbackMode:'playing',sessionId:'SESSION'};return ok(window.state);
         }
         if(url.pathname==='/FranchiseExplorer/TimelineState')return ok([window.state]);
@@ -76,7 +90,8 @@ def fixture(browser, identifiers, *, index=0, position=0, legacy_device=False, r
       };
     }''', dict(uid=UID, row=ROW, ids=identifiers, index=index, position=position, x2=X2, y3=Y3, movie=MOVIE,
               x3=X3, legacy=legacy_device, replay=replay, tracked=tracked, hold=hold, failedSeek=failed_seek,
-              remoteOnly=remote_only, holdSessions=hold_sessions))
+              remoteOnly=remote_only, holdSessions=hold_sessions,
+              hideLocalFromControllable=hide_local_from_controllable, failEnrollment=fail_enrollment))
     page.add_script_tag(content=NATIVE)
     page.add_script_tag(content=CLIENT)
     page.add_script_tag(content=SCRIPT)
@@ -93,7 +108,8 @@ def run():
             for ids, index, position, legacy in (([X2,Y3,MOVIE,X3],0,0,False), ([X2,Y3,MOVIE,X2],0,0,False),
                                                   ([X2,Y3,MOVIE],2,1250000000,False), ([X2,Y3],1,950000000,True),
                                                   ([X2],0,0,False), ([X2,Y3,MOVIE,X3]*65,150,0,False)):
-                page = fixture(browser, ids, index=index, position=position, legacy_device=legacy)
+                page = fixture(browser, ids, index=index, position=position, legacy_device=legacy,
+                               hide_local_from_controllable=position > 0)
                 page.wait_for_function('window.nativeCalls.length===1')
                 result = page.evaluate('({calls:window.nativeCalls,expansions:window.nativeExpansions})')
                 start = max(0,index-1)
@@ -105,7 +121,13 @@ def run():
                 page.wait_for_function('window.writes.some(value=>value.kind==="activate")', timeout=10000)
                 if position:
                     assert page.evaluate('window.seeks') == [position]
-                    assert page.evaluate('window.writes.find(value=>value.kind==="activate").seconds') >= position/10000000
+                    activation = page.evaluate('window.writes.find(value=>value.kind==="activate")')
+                    assert activation['seconds'] >= position / 10000000
+                    expected_query = '?deviceId=THIS%2FDEVICE' if legacy else '?deviceId=THIS-DEVICE'
+                    assert activation['sessionQueries'].count(expected_query) >= 3, (
+                        'Resume must verify this device before seeking, confirm the seek, and verify playback before activation',
+                        activation['sessionQueries'],
+                    )
                 assert page.evaluate('location.hash') == '#/home'
                 print('PASS explicit chronological native queue',len(ids),'start',index,'resume',position,'legacy-device',legacy)
                 if len(ids)>1 and index==0:
@@ -172,12 +194,20 @@ def run():
                 page.close()
             page=fixture(browser,[X2,Y3],index=1,position=1250000000,failed_seek=True)
             page.wait_for_function('window.seeks.length===1')
-            page.wait_for_function('document.getElementById("fe-local-playback-notice")?.textContent.includes("did not confirm")',timeout=10000)
+            notice = page.locator('#fe-local-playback-notice')
+            notice.wait_for(timeout=10000)
+            text = notice.inner_text()
+            assert 'did not confirm' in text and 'chronological resume position' in text, text
+            assert 'subtitle' not in text.lower(), text
             assert page.evaluate('window.writes.filter(value=>value.kind==="activate").length') == 0, 'A 204 seek response must not confirm a zero-offset resume'
             assert page.evaluate('(uid)=>JSON.parse(localStorage.getItem("fe-local-timeline-v1:"+uid)).resumeSeekPending',UID)
             page.close()
             page=fixture(browser,[X2,Y3],index=1,position=1250000000,remote_only=True)
-            page.wait_for_function('document.getElementById("fe-local-playback-notice")?.textContent.includes("Could not verify this device")',timeout=15000)
+            notice = page.locator('#fe-local-playback-notice')
+            notice.wait_for(timeout=15000)
+            text = notice.inner_text()
+            assert 'Could not verify this device' in text and 'chronological resume position' in text, text
+            assert 'subtitle' not in text.lower(), text
             assert page.evaluate('window.seeks.length') == 0, 'An unrelated visible local video must not authorize seeking a same-title remote device'
             assert page.evaluate('window.writes.filter(value=>value.kind==="activate").length') == 0
             page.close()
@@ -190,7 +220,14 @@ def run():
             page.wait_for_timeout(300)
             assert page.evaluate('window.seeks.length') == 0, 'Changing account while session verification is in flight must cancel the seek'
             page.close()
-            print('PASS chronological native playback: ordering, repeated references, singleton EOF, resume proof, native successor and stale requests')
+            page = fixture(browser, [X2,Y3], index=1, position=1250000000, fail_enrollment=True)
+            notice = page.locator('#fe-local-playback-notice')
+            notice.wait_for(timeout=5000)
+            text = notice.inner_text()
+            assert 'Could not apply subtitle preferences' in text and 'HTTP 503' in text, text
+            assert page.evaluate('window.nativeCalls.length === 0 && window.seeks.length === 0')
+            page.close()
+            print('PASS chronological native playback: ordering, repeated references, singleton EOF, device-scoped resume, native successor, stale requests and distinct error messages')
         finally:
             browser.close()
 
